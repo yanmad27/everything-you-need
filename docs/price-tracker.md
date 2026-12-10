@@ -310,7 +310,7 @@ The service logs:
 - **WebSocket Support**: Real-time price streaming
 ## PNG report and gold-watch image
 
-The 07:00 report and the gold-watch alert are sent as a PNG (`sendPhoto`, same `telegram.channel_id` as the text) with a short legacy-Markdown caption. If rendering or `sendPhoto` fails, the unchanged text message is sent instead, so nothing is dropped.
+The 07:00 report and the gold-watch alert are sent as a PNG (`sendPhoto`, same `telegram.channel_id` as the text) as the image alone (no caption, no `parse_mode`; all content lives in the image: title and time, gold/crypto tables with section and coin icons, Fear & Greed, footer). If rendering or `sendPhoto` fails, the unchanged text message is sent instead, so nothing is dropped.
 
 - Renderer: pure Go (`report_image*.go`, `golang.org/x/image`), 480 pt × 2 = 960 px wide, Be Vietnam Pro (SIL OFL 1.1, `assets/fonts/`) embedded with `go:embed`; digits are drawn in fixed cells (tabular). Same rows, `goldRowWanted` filter, order and N/A as the text report, but full names and buy/sell % columns.
 - Output is byte-deterministic; golden hashes live in `report_image_test.go`. Regenerate samples with `SAMPLE_OUT=docs/images go test -run TestWriteSamples .`.

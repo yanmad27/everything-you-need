@@ -142,8 +142,8 @@ func TestCryptoNameNeverOverlapsPrice(t *testing.T) {
 		if L.ticker == "" {
 			t.Errorf("%s: empty ticker", c.typ)
 		}
-		if tw := textW(face(wBold, 14), L.ticker); tw >= L.priceBox.x0 {
-			t.Errorf("%s: ticker overlaps price", c.typ)
+		if L.tickerBox.x1 >= L.priceBox.x0 || L.iconBox.intersects(L.tickerBox) || L.iconBox.intersects(L.priceBox) {
+			t.Errorf("%s: ticker overlaps price %+v %+v %+v", c.typ, L.iconBox, L.tickerBox, L.priceBox)
 		}
 		for _, nb := range L.nameBoxes {
 			if nb.intersects(L.priceBox) {

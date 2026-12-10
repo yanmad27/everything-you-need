@@ -94,14 +94,13 @@ type block struct {
 // imageData is the structured report: same rows, filter, order and N/A
 // handling as the text renderer.
 type imageData struct {
-	Title, Subtitle, Footer string
-	Now                     time.Time
-	Gold, Crypto            map[string][]pricetracker.Price
-	Changes                 map[string][]pricetracker.PriceChange
-	VNDRate                 float64
-	FG                      *pricetracker.FearGreed
-	GoldOnlyChanged         bool
-	HideFooter              bool
+	Title, Subtitle, Footer     string
+	Now                         time.Time
+	Gold, Crypto                map[string][]pricetracker.Price
+	Changes                     map[string][]pricetracker.PriceChange
+	VNDRate                     float64
+	FG                          *pricetracker.FearGreed
+	GoldHeader, GoldOnlyChanged bool
 }
 
 // renderMu serialises renders: cached font faces are not concurrency-safe.
@@ -126,7 +125,7 @@ func newReportImageData(allPrices map[string][]pricetracker.Price, changes map[s
 }
 
 func newGoldWatchImageData(kept map[string][]pricetracker.Price, changes map[string][]pricetracker.PriceChange, now time.Time) imageData {
-	return imageData{Title: "Gold Price Change", Subtitle: "Biến động > 1% · gold watch 5 phút", Footer: "Gold watch (5m)", HideFooter: true, Now: now,
+	return imageData{Title: "Gold Price Change", Subtitle: "Biến động > 1% · gold watch 5 phút", Footer: "Gold watch (5m)", GoldHeader: true, Now: now,
 		Gold: kept, Crypto: map[string][]pricetracker.Price{}, Changes: changes, GoldOnlyChanged: true}
 }
 
@@ -154,9 +153,7 @@ func renderReportPNG(d imageData) (out []byte, err error) {
 	if d.FG != nil {
 		blocks = append(blocks, fearGreedBlock(*d.FG))
 	}
-	if !d.HideFooter {
-		blocks = append(blocks, footerBlock(d))
-	}
+	blocks = append(blocks, footerBlock(d))
 
 	total := float64(imgMargin)
 	for _, b := range blocks {
@@ -181,8 +178,13 @@ func renderReportPNG(d imageData) (out []byte, err error) {
 func headerBlock(d imageData) block {
 	return block{h: 62, draw: func(c *canvas, x, y, w float64) {
 		c.roundRect(x+2, y+8, 5, 30, 2.5, colAccent)
-		c.text(d.Title, x+18, y+25, face(wBold, 24), colText)
-		c.text(d.Subtitle, x+18, y+44, face(wRegular, 12.5), colMuted)
+		tx := x + 18
+		if d.GoldHeader {
+			c.goldBar(tx+headerIconS/2, y+22, headerIconS)
+			tx += headerIconOff
+		}
+		c.text(d.Title, tx, y+25, face(wBold, 24), colText)
+		c.text(d.Subtitle, tx, y+44, face(wRegular, 12.5), colMuted)
 		c.textRight(d.Now.Format("15:04"), x+w-2, y+25, face(wBold, 20), colText)
 		c.textRight(d.Now.Format("02/01/2006"), x+w-2, y+44, face(wRegular, 12.5), colMuted)
 	}}
@@ -205,10 +207,15 @@ func cardBlock(contentH float64, content func(c *canvas, x, y, w float64)) block
 	}}
 }
 
-func titleRow(c *canvas, x, y, w float64, title, aside string) {
+func titleRow(c *canvas, x, y, w float64, title, aside string, icon iconKind) {
+	right := x + w
+	if icon != iconNone {
+		c.sectionIcon(icon, x+sectionIconS/2, y+21-5.5, sectionIconS)
+		x += sectionIconOff
+	}
 	c.text(title, x, y+21, face(wBold, 17), colText)
 	if aside != "" {
-		c.textRight(aside, x+w, y+21, face(wRegular, 12.5), colMuted)
+		c.textRight(aside, right, y+21, face(wRegular, 12.5), colMuted)
 	}
 }
 
@@ -356,12 +363,17 @@ func goldGroups(source string, prices []pricetracker.Price) []goldGroup {
 	return groups
 }
 
-func naBlock(source string) block {
+func naBlock(source string, icon iconKind) block {
 	h := 44.0
 	return block{h: h + cardGap, draw: func(c *canvas, x, y, w float64) {
 		c.roundRect(x, y, w, h, cardR, colLine)
 		c.roundRect(x+0.5, y+0.5, w-1, h-1, cardR-0.5, colCard)
-		c.text(cleanName(source), x+cardPad, y+28, face(wBold, 16), colText)
+		tx := x + cardPad
+		if icon != iconNone {
+			c.sectionIcon(icon, tx+sectionIconS/2, y+28-5, sectionIconS)
+			tx += sectionIconOff
+		}
+		c.text(cleanName(source), tx, y+28, face(wBold, 16), colText)
 		c.textRight("N/A", x+w-cardPad, y+28, face(wMedium, 14), colMuted)
 	}}
 }
@@ -375,7 +387,7 @@ func zebra(c *canvas, x, y, w, h float64, i int) {
 func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block {
 	groups := goldGroups(source, prices)
 	if len(groups) == 0 {
-		return []block{naBlock(source)}
+		return []block{naBlock(source, iconGold)}
 	}
 	idx := changeIndex(d.Changes, source)
 	var out []block
@@ -400,7 +412,7 @@ func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block
 			title = a
 		}
 		out = append(out, cardBlock(contentH, func(c *canvas, x, y, w float64) {
-			titleRow(c, x, y, w, title, g.unit)
+			titleRow(c, x, y, w, title, g.unit, iconGold)
 			y += titleH
 			colHeads(c, y, []string{"Mua", "Bán", "% Mua", "% Bán"}, []float64{x + eB, x + eS, x + eDB, x + eDS})
 			y += headH
@@ -458,6 +470,9 @@ type cryptoRow struct {
 	name      []string
 	inline    bool // full name on the ticker's line, else wrapped beneath it
 	h, base   float64
+	off       float64 // x shift of ticker/name for the coin mark (0 when dropped)
+	iconBox   rectF
+	tickerBox rectF
 	nameBoxes []rectF
 	priceBox  rectF
 }
@@ -467,20 +482,27 @@ func layoutCryptoRow(p pricetracker.Price, eU float64) cryptoRow {
 	bf, nf, num := face(wBold, 14), face(wRegular, 12), face(wMedium, 14)
 	r := cryptoRow{ticker: tk, base: rowPadY + 14, h: 2*rowPadY + lineH}
 	pw := numW(num, formatUSD(p.BuyPrice))
+	r.off = coinIconOff
+	if coinIconOff+textW(bf, tk)+6 > eU-pw {
+		r.off = 0 // pathological price width: the mark would crowd the ticker
+	} else {
+		r.iconBox = iconRect(coinIconS/2, r.base-4.5, coinIconS)
+	}
+	r.tickerBox = rectF{r.off, r.base - 13, r.off + textW(bf, tk), r.base + 4}
 	r.priceBox = rectF{eU - pw, r.base - 13, eU, r.base + 4}
 	if name == "" {
 		return r
 	}
-	tw := textW(bf, tk) + 8
+	tw := r.off + textW(bf, tk) + 8
 	if nw := textW(nf, name); tw+nw <= eU-pw-10 {
 		r.inline, r.name = true, []string{name}
 		r.nameBoxes = []rectF{{tw, r.base - 11, tw + nw, r.base + 3}}
 		return r
 	}
-	r.name = wrapName(name, nf, eU-20)
+	r.name = wrapName(name, nf, eU-20-r.off)
 	for k, l := range r.name {
 		b := r.base + nameLine1 + float64(k)*nameLineH
-		r.nameBoxes = append(r.nameBoxes, rectF{0, b - 11, textW(nf, l), b + 3})
+		r.nameBoxes = append(r.nameBoxes, rectF{r.off, b - 11, r.off + textW(nf, l), b + 3})
 	}
 	r.h += float64(len(r.name))*nameLineH + 2
 	return r
@@ -512,7 +534,7 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 		}
 	}
 	if len(rows) == 0 {
-		return naBlock(source)
+		return naBlock(source, iconCrypto)
 	}
 	vndText := func(p pricetracker.Price) string {
 		x := p.BuyPrice * d.VNDRate
@@ -548,7 +570,7 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 	}
 	num := face(wMedium, 14)
 	return cardBlock(contentH, func(c *canvas, x, y, w float64) {
-		titleRow(c, x, y, w, cleanName(source), "")
+		titleRow(c, x, y, w, cleanName(source), "", iconCrypto)
 		y += titleH
 		rights := []float64{x + eU, x + eC}
 		if showVND {
@@ -562,13 +584,16 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 			L := layouts[i]
 			zebra(c, x, y, w, L.h, i)
 			base := y + L.base
-			c.text(L.ticker, x, base, face(wBold, 14), colText)
+			if L.off > 0 {
+				c.coinMark(L.ticker, x+L.iconBox.x0+coinIconS/2, y+(L.iconBox.y0+L.iconBox.y1)/2, coinIconS)
+			}
+			c.text(L.ticker, x+L.off, base, face(wBold, 14), colText)
 			nf := face(wRegular, 12)
 			for k, line := range L.name {
 				if L.inline {
 					c.text(line, x+L.nameBoxes[k].x0, base, nf, colMuted)
 				} else {
-					c.text(line, x, base+nameLine1+float64(k)*nameLineH, nf, colMuted)
+					c.text(line, x+L.off, base+nameLine1+float64(k)*nameLineH, nf, colMuted)
 				}
 			}
 			c.numRight(formatUSD(p.BuyPrice), x+eU, base, num, colText)

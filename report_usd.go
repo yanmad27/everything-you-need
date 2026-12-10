@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// formatUSD is the US-style dollar amount used by the image and the caption:
+// formatUSD is the US-style dollar amount used by the image:
 // "," thousands, "." decimals. >= $1000 whole dollars, $1–$999.99 two
 // decimals, < $1 four significant digits. NaN, Inf and non-positive give "–".
 // (The text fallback keeps formatPrice's Vietnamese separators.)

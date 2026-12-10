@@ -107,16 +107,10 @@ func (t *TeleBotService) redact(s string) string {
 
 // SendPhoto uploads png as a multipart photo to chatID (the same chat_id the
 // text sends use; no thread fields). Errors never include the bot token.
-func (t *TeleBotService) SendPhoto(chatID string, png []byte, caption, parseMode string) error {
+func (t *TeleBotService) SendPhoto(chatID string, png []byte) error {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	_ = mw.WriteField("chat_id", chatID)
-	if caption != "" {
-		_ = mw.WriteField("caption", caption)
-	}
-	if parseMode != "" {
-		_ = mw.WriteField("parse_mode", parseMode)
-	}
 	h := textproto.MIMEHeader{}
 	h.Set("Content-Disposition", `form-data; name="photo"; filename="report.png"`)
 	h.Set("Content-Type", "image/png")
