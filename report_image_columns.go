@@ -1,13 +1,16 @@
 package main
 
-import "math"
+import (
+	"errors"
+	"math"
+)
 
 // metrics are the chrome sizes shared by every card of one layout (logical pt).
 type metrics struct {
 	margin, pad, padBottom, gap       float64
 	rowPadY, titleH, headH, naH       float64
-	goldColW, goldGap                 float64
-	fitCols                           bool // gold columns sized to the measured text
+	goldColW, goldGap, nameGap        float64
+	fitCols                           bool // gold and crypto columns sized to the measured text
 	cryptoGap, cryptoChgW, cryptoVNDW float64
 }
 
@@ -17,9 +20,10 @@ var alertMetrics = metrics{margin: 16, pad: 14, padBottom: 8, gap: 12, rowPadY: 
 	goldColW: 60, goldGap: 10, cryptoGap: 20, cryptoChgW: 52, cryptoVNDW: 108}
 
 // squareMetrics is the tighter chrome of the near-square report. Fonts are
-// unchanged; only padding and spacing shrink.
+// unchanged; only padding and spacing shrink. Column widths come from the
+// measured text: 16 px between gold numbers, 24 px between crypto columns.
 var squareMetrics = metrics{margin: 12, pad: 10, padBottom: 6, gap: 8, rowPadY: 5, titleH: 28, headH: 20, naH: 38,
-	goldColW: 54, goldGap: 8, fitCols: true, cryptoGap: 12, cryptoChgW: 48, cryptoVNDW: 108}
+	goldGap: 8, nameGap: 10, fitCols: true, cryptoGap: 12}
 
 const (
 	headerH = 62.0
@@ -32,8 +36,10 @@ const (
 
 	minCardW, maxCardW, stepCardW = 300.0, 460.0, 10.0
 	maxCols                       = 3
-	exactPartitionMax             = 11
+	fallbackMaxW                  = 3200.0
 )
+
+var errLayoutInvalid = errors.New("no valid image layout")
 
 // item is one source's stack of cards: it is never split across columns.
 type item struct {
@@ -49,6 +55,15 @@ func (it item) h() float64 {
 	return t
 }
 
+func (it item) bad() bool {
+	for _, b := range it.blocks {
+		if b.bad {
+			return true
+		}
+	}
+	return false
+}
+
 // plan is a chosen layout: items placed per column in reading order.
 type plan struct {
 	m          metrics
@@ -60,7 +75,7 @@ type plan struct {
 	columns    [][]item
 	colHeights []float64
 	aspectOK   bool
-	bad        bool // some card reports colliding geometry at this width
+	bad        bool // some card or header/footer text collides at this width
 }
 
 func (p plan) colX(i int) float64 { return p.m.margin + float64(i)*(p.cw+p.m.gap) }
@@ -89,8 +104,9 @@ func maxF(v []float64) float64 {
 	return m
 }
 
-// buildItems lays every source out at card width cw in reading order: gold
-// sources (sorted), crypto sources (sorted), then Fear & Greed.
+// buildItems lays every source out at card width cw in the original section
+// order of the tall report: gold sources (sorted by name, BTMC first), then
+// crypto sources, then Fear & Greed.
 func buildItems(m metrics, cw float64, d imageData) []item {
 	var items []item
 	for _, src := range sortedKeys(d.Gold) {
@@ -105,119 +121,131 @@ func buildItems(m metrics, cw float64, d imageData) []item {
 	return items
 }
 
-// partition assigns items to k columns, minimising the tallest column, then
-// the sum of squared heights (balance). Items keep their reading order inside a
-// column; item 0 always sits in column 0 and ties go to the first assignment in
-// base-k order, so the result is deterministic. Above exactPartitionMax items
-// it falls back to placing each item in the currently shortest column.
-func partition(hs []float64, k int) []int {
+// splitContiguous cuts hs into k consecutive runs (column-major reading
+// order): it returns the k-1 break indexes (run i is hs[b[i-1]:b[i]]) that
+// minimise the tallest run, then the sum of squared run heights; ties keep the
+// first (leftmost-break) split. Cost is O(n^(k-1)) for k ≤ 3.
+func splitContiguous(hs []float64, k int) []int {
 	n := len(hs)
-	assign := make([]int, n)
-	if k <= 1 || n <= 1 {
-		return assign
+	if k > n {
+		k = n
 	}
-	if n > exactPartitionMax {
-		sums := make([]float64, k)
-		for i, h := range hs {
-			best := 0
-			for c := 1; c < k; c++ {
-				if sums[c] < sums[best] {
-					best = c
-				}
+	pre := make([]float64, n+1)
+	for i, h := range hs {
+		pre[i+1] = pre[i] + h
+	}
+	score := func(br []int) (mx, sq float64) {
+		prev := 0
+		for _, b := range append(append([]int{}, br...), n) {
+			h := pre[b] - pre[prev]
+			mx, sq, prev = math.Max(mx, h), sq+h*h, b
+		}
+		return
+	}
+	var best []int
+	bm, bs := math.Inf(1), math.Inf(1)
+	try := func(br []int) {
+		mx, sq := score(br)
+		if mx < bm-1e-9 || (math.Abs(mx-bm) <= 1e-9 && sq < bs-1e-9) {
+			bm, bs, best = mx, sq, append([]int{}, br...)
+		}
+	}
+	switch k {
+	case 1:
+		return nil
+	case 2:
+		for a := 1; a < n; a++ {
+			try([]int{a})
+		}
+	default:
+		for a := 1; a < n-1; a++ {
+			for b := a + 1; b < n; b++ {
+				try([]int{a, b})
 			}
-			assign[i] = best
-			sums[best] += h
-		}
-		return assign
-	}
-	cur := make([]int, n)
-	bestMax, bestSq := math.Inf(1), math.Inf(1)
-	for {
-		sums := make([]float64, k)
-		for i, c := range cur {
-			sums[c] += hs[i]
-		}
-		mx, sq := 0.0, 0.0
-		for _, s := range sums {
-			mx = math.Max(mx, s)
-			sq += s * s
-		}
-		if mx < bestMax-1e-9 || (math.Abs(mx-bestMax) <= 1e-9 && sq < bestSq-1e-9) {
-			bestMax, bestSq = mx, sq
-			copy(assign, cur)
-		}
-		i := n - 1
-		for ; i >= 1; i-- {
-			if cur[i]++; cur[i] < k {
-				break
-			}
-			cur[i] = 0
-		}
-		if i < 1 {
-			return assign
 		}
 	}
+	return best
 }
 
-func makePlan(d imageData, m metrics, cols int, cw float64) plan {
-	items := buildItems(m, cw, d)
+func makePlan(d imageData, m metrics, items []item, cols int, cw float64) plan {
 	k := cols
 	if k > len(items) {
 		k = len(items)
 	}
 	hs := make([]float64, len(items))
+	bad := false
 	for i, it := range items {
 		hs[i] = it.h()
+		bad = bad || it.bad()
 	}
-	assign := partition(hs, k)
+	br := append(splitContiguous(hs, k), len(items))
 	p := plan{m: m, cols: k, cw: cw, header: headerBlock(d), footer: footerBlock(d)}
-	p.columns = make([][]item, k)
-	p.colHeights = make([]float64, k)
-	for i, it := range items {
-		for _, b := range it.blocks {
-			p.bad = p.bad || b.bad
+	prev := 0
+	for _, b := range br {
+		col := items[prev:b]
+		p.columns = append(p.columns, col)
+		h := 0.0
+		for _, it := range col {
+			h += it.h()
 		}
-		p.columns[assign[i]] = append(p.columns[assign[i]], it)
-		p.colHeights[assign[i]] += hs[i]
+		p.colHeights = append(p.colHeights, h)
+		prev = b
 	}
 	p.W = 2*m.margin + float64(k)*cw + float64(k-1)*m.gap
 	p.H = m.margin + p.header.h + maxF(p.colHeights) + p.footer.h + m.margin
+	cwTotal := p.W - 2*m.margin
+	p.bad = bad || !headerFits(d, cwTotal) || !footerFits(d, cwTotal)
 	p.aspectOK = p.W/p.H <= maxLandscape && p.H/p.W <= maxPortrait
 	return p
 }
 
 func (p plan) side() float64 { return math.Max(p.W, p.H) }
 
+// better ranks candidates: valid first, then near-square, then the smaller
+// canvas side (Desktop scale is 430/side, iPhone 300/W).
+func better(a, b plan) bool {
+	if a.bad != b.bad {
+		return !a.bad
+	}
+	if a.aspectOK != b.aspectOK {
+		return a.aspectOK
+	}
+	return a.side() < b.side()-1e-9
+}
+
 // planLayout picks the layout. The gold-watch alert keeps its single 480 pt
-// column. The report tries 1..maxCols columns at every card width in
-// [minCardW, maxCardW], skips widths where a card reports colliding geometry
-// (a name column under minNameW, a dropped coin mark, F&G text meeting its
-// badge) and takes the smallest canvas side max(W,H) (Desktop
-// scale is 430/side, iPhone 300/W) among near-square candidates; when none is
-// near-square (extreme content) it degrades to the smallest side overall.
-// Ties prefer fewer columns, then the narrower card.
-func planLayout(d imageData) plan {
+// column. The report keeps the original section order and tries 1..maxCols
+// consecutive-run columns at every card width in [minCardW, maxCardW]; the
+// break points minimise the tallest column. Widths where any card (a gold name
+// column under minNameW, a dropped coin mark, crowded crypto columns, titles
+// meeting their aside, F&G text meeting its badge) or the header/footer text
+// collides are never chosen. Among valid candidates it takes the near-square
+// one with the smallest side max(W,H); if none is near-square it degrades to
+// the smallest side. If every candidate collides it widens a single column
+// until the content fits (up to fallbackMaxW) and otherwise returns
+// errLayoutInvalid, so flagged geometry is never rendered.
+func planLayout(d imageData) (plan, error) {
 	if d.GoldHeader {
-		return makePlan(d, alertMetrics, 1, imgW-2*alertMetrics.margin)
+		cw := imgW - 2*alertMetrics.margin
+		return makePlan(d, alertMetrics, buildItems(alertMetrics, cw, d), 1, cw), nil
 	}
 	var best plan
 	have := false
-	better := func(a, b plan) bool {
-		if a.bad != b.bad {
-			return !a.bad
-		}
-		if a.aspectOK != b.aspectOK {
-			return a.aspectOK
-		}
-		return a.side() < b.side()-1e-9
-	}
-	for cols := 1; cols <= maxCols; cols++ {
-		for cw := minCardW; cw <= maxCardW; cw += stepCardW {
-			p := makePlan(d, squareMetrics, cols, cw)
-			if !have || better(p, best) {
+	for cw := minCardW; cw <= maxCardW; cw += stepCardW {
+		items := buildItems(squareMetrics, cw, d)
+		for cols := 1; cols <= maxCols; cols++ {
+			if p := makePlan(d, squareMetrics, items, cols, cw); !have || better(p, best) {
 				best, have = p, true
 			}
 		}
 	}
-	return best
+	if !best.bad {
+		return best, nil
+	}
+	for cw := maxCardW; cw <= fallbackMaxW; cw = math.Ceil(cw * 1.12) {
+		if p := makePlan(d, squareMetrics, buildItems(squareMetrics, cw, d), 1, cw); !p.bad {
+			return p, nil
+		}
+	}
+	return plan{}, errLayoutInvalid
 }

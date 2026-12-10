@@ -139,7 +139,7 @@ func TestCryptoNameNeverOverlapsPrice(t *testing.T) {
 	}
 	renderMu.Lock()
 	defer renderMu.Unlock()
-	eU := cryptoPriceEdge(alertMetrics, 420, true)
+	eU := 220.0 // alert price edge: 420 - 108 - 20 - 52 - 20
 	for _, c := range []struct {
 		typ, unit string
 		price     float64

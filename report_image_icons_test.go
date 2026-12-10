@@ -62,7 +62,7 @@ func TestIconsDoNotCollideWithText(t *testing.T) {
 	}
 	renderMu.Lock()
 	defer renderMu.Unlock()
-	eU := cryptoPriceEdge(alertMetrics, 420, true)
+	eU := 220.0 // alert price edge: 420 - 108 - 20 - 52 - 20
 	for _, c := range []struct{ typ, unit string }{{"Bitcoin", "BTC"}, {"Ethereum", "ETH"}, {"BNB", "BNB"}, {"Pepe", "PEPE"},
 		{"Wrapped Staked Ethereum Liquid Restaking Token", "WSTETH"}} {
 		L := layoutCryptoRow(alertMetrics, pricetracker.Price{Type: c.typ, Unit: c.unit, BuyPrice: 1234.5, Currency: "USD"}, eU)
@@ -89,7 +89,7 @@ func TestCrowdedRowDropsIcon(t *testing.T) {
 	}
 	renderMu.Lock()
 	defer renderMu.Unlock()
-	eU := cryptoPriceEdge(alertMetrics, 420, true)
+	eU := 220.0 // alert price edge: 420 - 108 - 20 - 52 - 20
 	crowded := layoutCryptoRow(alertMetrics, pricetracker.Price{Type: "Wrapped Staked Ethereum Liquid Restaking Token BNB Edition", Unit: "WSTETH", BuyPrice: 0.000000001234, Currency: "USD"}, eU)
 	if crowded.off != 0 || crowded.iconBox != (rectF{}) {
 		t.Errorf("crowded row kept its icon: off=%v box=%+v", crowded.off, crowded.iconBox)

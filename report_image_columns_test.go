@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"image/color"
 	"math"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -17,7 +20,21 @@ func planFor(t *testing.T, d imageData) plan {
 	}
 	renderMu.Lock()
 	defer renderMu.Unlock()
-	return planLayout(d)
+	pl, err := planLayout(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pl
+}
+
+func rgbaOf(c color.Color) color.RGBA { return color.RGBAModel.Convert(c).(color.RGBA) }
+
+func manyGold(n int) []pricetracker.Price {
+	var out []pricetracker.Price
+	for i := 0; i < n; i++ {
+		out = append(out, pricetracker.Price{Type: fmt.Sprintf("VÀNG MIẾNG SJC LOẠI %d", i), BuyPrice: float64(10000 + i), SellPrice: float64(10500 + i), Unit: "nghìn/chỉ", Currency: "VND"})
+	}
+	return out
 }
 
 func variantCases() map[string]imageData {
@@ -27,16 +44,11 @@ func variantCases() map[string]imageData {
 	goldOnly.Crypto, goldOnly.FG = map[string][]pricetracker.Price{}, nil
 	oneNA := sampleReportData(26500, imgFG(30, "Fear"))
 	oneNA.Gold["Doji"] = nil
-	huge := sampleReportData(26500, imgFG(30, "Fear"))
-	for i := 0; i < 24; i++ {
-		huge.Gold["Doji"] = append(huge.Gold["Doji"], pricetracker.Price{Type: fmt.Sprintf("VÀNG MIẾNG SJC LOẠI %d", i), BuyPrice: float64(10000 + i), SellPrice: float64(10500 + i), Unit: "nghìn/chỉ", Currency: "VND"})
-	}
+	uneven := sampleReportData(26500, imgFG(30, "Fear"))
+	uneven.Gold["Doji"] = append(uneven.Gold["Doji"], manyGold(24)...)
 	single := sampleReportData(0, nil)
 	single.Crypto, single.FG = map[string][]pricetracker.Price{}, nil
-	single.Gold = map[string][]pricetracker.Price{"Doji": nil}
-	for i := 0; i < 60; i++ {
-		single.Gold["Doji"] = append(single.Gold["Doji"], pricetracker.Price{Type: fmt.Sprintf("VÀNG MIẾNG SJC LOẠI %d", i), BuyPrice: float64(10000 + i), SellPrice: float64(10500 + i), Unit: "nghìn/chỉ", Currency: "VND"})
-	}
+	single.Gold = map[string][]pricetracker.Price{"Doji": manyGold(60)}
 	noFG := sampleReportData(26500, nil)
 	noFG.FG = nil
 	return map[string]imageData{
@@ -47,123 +59,468 @@ func variantCases() map[string]imageData {
 		"crypto":      cryptoOnly,
 		"gold":        goldOnly,
 		"one-na":      oneNA,
-		"uneven":      huge,
-		"huge-single": single,
+		"uneven":      uneven,
 		"worst":       sampleCryptoWorstData(),
 		"greed":       sampleReportData(26500, imgFG(82, "Extreme Greed")),
+		"huge-single": single,
 	}
 }
 
-func expectedRows(d imageData) (rows int, sources []string) {
-	for _, src := range sortedKeys(d.Gold) {
-		sources = append(sources, src)
-		for _, g := range goldGroups(src, d.Gold[src]) {
-			rows += len(g.rows)
-		}
-	}
-	for _, src := range sortedKeys(d.Crypto) {
-		sources = append(sources, src)
-		for _, p := range d.Crypto[src] {
-			if showCrypto(p) {
-				rows++
+type cardRect struct {
+	r      rectF
+	source string
+	n      int // block index inside its item
+}
+
+func planCards(pl plan) []cardRect {
+	var out []cardRect
+	top := pl.m.margin + pl.header.h
+	for ci, col := range pl.columns {
+		y := top
+		for _, it := range col {
+			for bi, b := range it.blocks {
+				out = append(out, cardRect{rectF{pl.colX(ci), y, pl.colX(ci) + pl.cw, y + b.h - pl.m.gap}, it.source, bi})
+				y += b.h
 			}
 		}
 	}
-	if d.FG != nil {
-		sources = append(sources, "Fear & Greed")
+	return out
+}
+
+func (a rectF) inside(b rectF) bool {
+	const e = 1e-6
+	return a.x0 >= b.x0-e && a.x1 <= b.x1+e && a.y0 >= b.y0-e && a.y1 <= b.y1+e
+}
+
+// drawTraced renders the plan and returns the image and every drawn text box.
+func drawTraced(pl plan) (*image.RGBA, []tbox) {
+	img := image.NewRGBA(image.Rect(0, 0, int(math.Round(pl.W*imgScale)), int(math.Ceil(pl.H*imgScale))))
+	var tb []tbox
+	cv := &canvas{img: img, trace: &tb}
+	cv.rect(0, 0, pl.W, pl.H, colBG)
+	pl.draw(cv)
+	return img, tb
+}
+
+// checkPlan asserts the plan is valid and every drawn text box sits inside its
+// card (or the header/footer band) without touching another text box.
+func checkPlan(t *testing.T, d imageData, pl plan) []tbox {
+	t.Helper()
+	renderMu.Lock()
+	defer renderMu.Unlock()
+	if pl.bad {
+		t.Fatalf("plan at card %v is flagged bad", pl.cw)
 	}
-	return
+	cards := planCards(pl)
+	top := pl.m.margin + pl.header.h
+	footTop := top + maxF(pl.colHeights)
+	_, tb := drawTraced(pl)
+	if !headerFits(d, pl.W-2*pl.m.margin) || !footerFits(d, pl.W-2*pl.m.margin) {
+		t.Errorf("header/footer text does not fit width %v", pl.W)
+	}
+	for i, a := range cards {
+		if !a.r.inside(rectF{pl.m.margin, top, pl.W - pl.m.margin, footTop}) {
+			t.Errorf("card %s outside canvas: %+v", a.source, a.r)
+		}
+		for _, b := range cards[i+1:] {
+			if a.r.intersects(b.r) {
+				t.Errorf("cards %s and %s overlap: %+v %+v", a.source, b.source, a.r, b.r)
+			}
+		}
+	}
+	for i, a := range tb {
+		ok := a.r.inside(rectF{pl.m.margin, pl.m.margin, pl.W - pl.m.margin, top}) || a.r.inside(rectF{pl.m.margin, footTop, pl.W - pl.m.margin, pl.H})
+		for _, c := range cards {
+			ok = ok || a.r.inside(c.r)
+		}
+		if !ok {
+			t.Errorf("text %q %+v is not inside a card, the header or the footer", a.s, a.r)
+		}
+		for _, b := range tb[i+1:] {
+			if a.r.intersects(b.r) {
+				t.Errorf("text %q %+v overlaps %q %+v", a.s, a.r, b.s, b.r)
+			}
+		}
+	}
+	return tb
+}
+
+func expectedTitles(pl plan, d imageData) map[string][]string {
+	out := map[string][]string{}
+	for _, src := range sortedKeys(d.Gold) {
+		groups := goldGroups(src, d.Gold[src])
+		if len(groups) == 0 {
+			out[src] = []string{cleanName(src)}
+			continue
+		}
+		title := cleanName(src)
+		if a, ok := tableSourceAlias[src]; ok {
+			title = a
+		}
+		for range groups {
+			out[src] = append(out[src], title)
+		}
+	}
+	for _, src := range sortedKeys(d.Crypto) {
+		out[src] = []string{cleanName(src)}
+	}
+	return out
 }
 
 func TestColumnLayoutVariants(t *testing.T) {
 	for name, d := range variantCases() {
 		t.Run(name, func(t *testing.T) {
 			pl := planFor(t, d)
-			wantRows, wantSrc := expectedRows(d)
-			gotRows, gotSrc := 0, []string{}
-			type box struct {
-				r    rectF
-				what string
-			}
-			var boxes []box
-			top := pl.m.margin + pl.header.h
-			for ci, col := range pl.columns {
-				y := top
-				for _, it := range col {
-					gotSrc = append(gotSrc, it.source)
-					for _, b := range it.blocks {
-						gotRows += b.rows
-						boxes = append(boxes, box{rectF{pl.colX(ci), y, pl.colX(ci) + pl.cw, y + b.h - pl.m.gap}, it.source})
-						y += b.h
-					}
-				}
-				if math.Abs(y-top-pl.colHeights[ci]) > 1e-6 {
-					t.Fatalf("column %d height %v != %v", ci, y-top, pl.colHeights[ci])
-				}
-			}
-			if gotRows != wantRows {
-				t.Fatalf("rows shown %d, want %d", gotRows, wantRows)
-			}
-			if strings.Join(sortedStrings(gotSrc), "|") != strings.Join(sortedStrings(wantSrc), "|") {
-				t.Fatalf("sources %v, want %v", gotSrc, wantSrc)
-			}
-			footerTop := top + maxF(pl.colHeights)
-			for i, a := range boxes {
-				if a.r.x0 < pl.m.margin-1e-9 || a.r.x1 > pl.W-pl.m.margin+1e-9 || a.r.y0 < top || a.r.y1 > footerTop || a.r.y1 > pl.H-pl.m.margin-pl.footer.h {
-					t.Errorf("%s box %+v outside canvas %vx%v", a.what, a.r, pl.W, pl.H)
-				}
-				for _, b := range boxes[i+1:] {
-					if a.r.intersects(b.r) {
-						t.Errorf("%s overlaps %s: %+v %+v", a.what, b.what, a.r, b.r)
+			tb := checkPlan(t, d, pl)
+			renderMu.Lock()
+			defer renderMu.Unlock()
+			cards := planCards(pl)
+			inCard := func(c cardRect, b tbox) bool { return b.r.inside(c.r) }
+			m, cwc := pl.m, pl.cw-2*pl.m.pad
+			titles := expectedTitles(pl, d)
+			gotTitles := map[string][]string{}
+			for _, c := range cards {
+				for _, b := range tb {
+					if inCard(c, b) && (b.f == face(wBold, 17) || b.f == face(wBold, 16)) {
+						gotTitles[c.source] = append(gotTitles[c.source], b.s)
 					}
 				}
 			}
-			if pl.W-2*pl.m.margin < pl.header.h {
-				t.Errorf("header does not fit")
+			for src, want := range titles {
+				if !reflect.DeepEqual(gotTitles[src], want) {
+					t.Errorf("titles of %s: got %v want %v", src, gotTitles[src], want)
+				}
+			}
+			if d.FG != nil {
+				n := 0
+				for _, b := range tb {
+					if b.s == "Fear & Greed Index" {
+						n++
+					}
+				}
+				if n != 1 {
+					t.Errorf("Fear & Greed label drawn %d times", n)
+				}
+			}
+			for _, src := range sortedKeys(d.Gold) {
+				idx := changeIndex(d.Changes, src)
+				var wantLines, wantNums, gotLines, gotNums []string
+				for _, g := range goldGroups(src, d.Gold[src]) {
+					wp, wc := goldColWidths(g, idx)
+					_, _, _, _, nameW := goldCols(m, cwc, wp, wc)
+					for i, p := range g.rows {
+						wantLines = append(wantLines, wrapName(g.names[i], face(wRegular, 14), nameW)...)
+						wantNums = append(wantNums, formatPrice(p.BuyPrice), formatPrice(p.SellPrice))
+					}
+				}
+				for _, c := range cards {
+					if c.source != src {
+						continue
+					}
+					for _, b := range tb {
+						if !inCard(c, b) {
+							continue
+						}
+						if b.f == face(wRegular, 14) {
+							gotLines = append(gotLines, b.s)
+						}
+						if b.f == face(wMedium, 14) && b.s != "N/A" {
+							gotNums = append(gotNums, b.s)
+						}
+					}
+				}
+				sort.Strings(wantNums)
+				sort.Strings(gotNums)
+				if !reflect.DeepEqual(gotLines, wantLines) {
+					t.Errorf("%s: name lines drawn %q, want %q", src, gotLines, wantLines)
+				}
+				if !reflect.DeepEqual(gotNums, wantNums) {
+					t.Errorf("%s: numbers drawn %q, want %q", src, gotNums, wantNums)
+				}
+			}
+			for _, src := range sortedKeys(d.Crypto) {
+				var want, got []string
+				for _, p := range d.Crypto[src] {
+					if showCrypto(p) {
+						tk, _ := cryptoLabel(p)
+						want = append(want, tk)
+					}
+				}
+				for _, c := range cards {
+					if c.source != src {
+						continue
+					}
+					for _, b := range tb {
+						if inCard(c, b) && b.f == face(wBold, 14) {
+							got = append(got, b.s)
+						}
+					}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: tickers drawn %v, want %v", src, got, want)
+				}
 			}
 
-			b, err := renderReportPNG(d)
-			if err != nil {
-				t.Fatal(err)
-			}
-			img := decodePNG(t, b)
-			if img.Bounds().Dx() != int(math.Round(pl.W*imgScale)) || img.Bounds().Dy() != int(math.Ceil(pl.H*imgScale)) {
-				t.Fatalf("image %v vs plan %vx%v", img.Bounds().Size(), pl.W, pl.H)
-			}
-			frame := 6
-			bd := img.Bounds()
-			for x := bd.Min.X; x < bd.Max.X; x++ {
-				for _, y := range []int{0, frame - 1, bd.Max.Y - 1, bd.Max.Y - frame} {
-					if got := rgbaOf(img.At(x, y)); got != colBG {
-						t.Fatalf("clipped content at %d,%d: %v", x, y, got)
-					}
-				}
-			}
+			img, _ := drawTraced(pl)
+			bd, frame := img.Bounds(), 6
 			for y := bd.Min.Y; y < bd.Max.Y; y++ {
-				for _, x := range []int{0, frame - 1, bd.Max.X - 1, bd.Max.X - frame} {
-					if got := rgbaOf(img.At(x, y)); got != colBG {
-						t.Fatalf("clipped content at %d,%d: %v", x, y, got)
+				for x := bd.Min.X; x < bd.Max.X; x++ {
+					if (x < frame || y < frame || x >= bd.Max.X-frame || y >= bd.Max.Y-frame) && rgbaOf(img.At(x, y)) != colBG {
+						t.Fatalf("content in the %d px edge frame at %d,%d: %v", frame, x, y, rgbaOf(img.At(x, y)))
 					}
 				}
 			}
-			if name != "huge-single" && name != "worst" && !pl.aspectOK {
-				t.Errorf("not near-square: %vx%v (%d cols, card %v)", pl.W, pl.H, pl.cols, pl.cw)
-			}
-			t.Logf("%s: %dx%d px, %d cols, card %.0f, heights %v, aspectOK=%v", name, bd.Dx(), bd.Dy(), pl.cols, pl.cw, pl.colHeights, pl.aspectOK)
+			t.Logf("%s: %dx%d px, %d cols, card %.0f, heights %.0f, aspectOK=%v", name, bd.Dx(), bd.Dy(), pl.cols, pl.cw, pl.colHeights, pl.aspectOK)
 		})
 	}
 }
 
-func sortedStrings(s []string) []string {
-	o := append([]string{}, s...)
-	for i := range o {
-		for j := i + 1; j < len(o); j++ {
-			if o[j] < o[i] {
-				o[i], o[j] = o[j], o[i]
+func TestRenderMatchesPlan(t *testing.T) {
+	for name, d := range variantCases() {
+		pl := planFor(t, d)
+		b, err := renderReportPNG(d)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := decodePNG(t, b).Bounds().Size(); got.X != int(math.Round(pl.W*imgScale)) || got.Y != int(math.Ceil(pl.H*imgScale)) {
+			t.Errorf("%s: image %v vs plan %vx%v", name, got, pl.W, pl.H)
+		}
+	}
+}
+
+func TestOriginalSectionOrder(t *testing.T) {
+	want := []string{"Bảo Tín Minh Châu", "Doji", pricetracker.KimKhoaSourceName, "Mi Hồng", "CoinGecko", "Fear & Greed"}
+	var got []string
+	pl := planFor(t, variantCases()["production"])
+	for _, col := range pl.columns {
+		for _, it := range col {
+			got = append(got, it.source)
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("reading order %v, want %v", got, want)
+	}
+	// every column is a consecutive run: the order never interleaves
+	for _, d := range variantCases() {
+		pl := planFor(t, d)
+		var all []string
+		for _, col := range pl.columns {
+			for _, it := range col {
+				all = append(all, it.source)
+			}
+		}
+		var ref []string
+		for _, s := range sortedKeys(d.Gold) {
+			ref = append(ref, s)
+		}
+		for _, s := range sortedKeys(d.Crypto) {
+			ref = append(ref, s)
+		}
+		if d.FG != nil {
+			ref = append(ref, "Fear & Greed")
+		}
+		if !reflect.DeepEqual(all, ref) {
+			t.Fatalf("order %v, want %v", all, ref)
+		}
+	}
+}
+
+func TestSplitContiguous(t *testing.T) {
+	cases := []struct {
+		hs   []float64
+		k    int
+		want []int
+	}{
+		{[]float64{100, 100, 100, 100}, 2, []int{2}},
+		{[]float64{500, 50, 50, 50, 50}, 2, []int{1}},
+		{[]float64{10, 10, 10, 10, 10, 10}, 3, []int{2, 4}},
+		{[]float64{10, 20, 30}, 1, nil},
+		{[]float64{5, 5}, 3, []int{1}},
+	}
+	for _, c := range cases {
+		got := splitContiguous(c.hs, c.k)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("splitContiguous(%v,%d)=%v want %v", c.hs, c.k, got, c.want)
+		}
+	}
+}
+
+func TestNameColumnFitsCommonNames(t *testing.T) {
+	pl := planFor(t, variantCases()["production"])
+	tb := checkPlan(t, variantCases()["production"], pl)
+	seen := map[string]bool{}
+	for _, b := range tb {
+		seen[b.s] = true
+	}
+	for _, n := range []string{"Vàng Miếng 9999", "Vàng Miếng SJC", "Kim Khoa 999.9"} {
+		if !seen[n] {
+			t.Errorf("%q is not on one line", n)
+		}
+	}
+}
+
+func TestCryptoColumnSpacing(t *testing.T) {
+	for _, name := range []string{"production", "long-names", "worst"} {
+		d := variantCases()[name]
+		pl := planFor(t, d)
+		tb := checkPlan(t, d, pl)
+		renderMu.Lock()
+		var crypto rectF
+		for _, c := range planCards(pl) {
+			if c.source == "CoinGecko" {
+				crypto = c.r
+			}
+		}
+		byRow := map[int][]tbox{}
+		for _, b := range tb {
+			if b.r.inside(crypto) {
+				byRow[int(math.Round(b.r.y1))] = append(byRow[int(math.Round(b.r.y1))], b)
+			}
+		}
+		for _, row := range byRow {
+			sort.Slice(row, func(i, j int) bool { return row[i].r.x0 < row[j].r.x0 })
+			isCol := func(b tbox) bool { return b.f == face(wMedium, 14) || b.f == face(wMedium, 13) }
+			for i := 1; i < len(row); i++ {
+				need := minNameGap // name or ticker to price: >= 14 px
+				if isCol(row[i]) && isCol(row[i-1]) {
+					need = 12 // price, 24h and VND columns: >= 24 px
+				}
+				if row[i-1].f == face(wBold, 14) && row[i].f == face(wRegular, 12) {
+					continue // ticker and its own full name
+				}
+				if gap := row[i].r.x0 - row[i-1].r.x1; gap < need-1e-6 {
+					t.Errorf("%s: %q to %q is %.1f pt (%.0f px), want >= %.0f px", name, row[i-1].s, row[i].s, gap, gap*imgScale, need*imgScale)
+				}
+			}
+		}
+		renderMu.Unlock()
+	}
+}
+
+func TestFearGreedBadgeAndPadding(t *testing.T) {
+	if err := loadFonts(); err != nil {
+		t.Fatal(err)
+	}
+	renderMu.Lock()
+	for _, f := range []pricetracker.FearGreed{fgAt(20, "Extreme Fear"), fgAt(82, "Extreme Greed"), fgAt(25, "Extreme Fear"), fgAt(50, "Neutral")} {
+		f.HasPrev, f.Change = true, -12
+		for cw := minCardW; cw <= maxCardW; cw += stepCardW {
+			cwc := cw - 2*squareMetrics.pad
+			g := fgGeom(f, cwc)
+			if !g.hasPill {
+				continue
+			}
+			clear := g.pill.inflate(fgBadgeGap)
+			for _, r := range []rectF{g.label, g.vn, g.en, g.delta} {
+				if r.intersects(clear) && !g.collides(cwc) {
+					t.Errorf("cw %v %d: text %+v within %v pt of badge %+v but not flagged", cw, f.Value, r, fgBadgeGap, g.pill)
+				}
 			}
 		}
 	}
-	return o
+	renderMu.Unlock()
+	// placed: the English label is at least 12 px from the badge and the card's
+	// bottom padding equals its top padding
+	d := variantCases()["production"]
+	pl := planFor(t, d)
+	tb := checkPlan(t, d, pl)
+	var card rectF
+	for _, c := range planCards(pl) {
+		if c.source == "Fear & Greed" {
+			card = c.r
+		}
+	}
+	var en, pill rectF
+	maxB := 0.0
+	for _, b := range tb {
+		if !b.r.inside(card) {
+			continue
+		}
+		maxB = math.Max(maxB, b.r.y1)
+		if b.s == "Extreme Fear" {
+			en = b.r
+		}
+		if b.s == "CỰC ĐOAN" {
+			pill = b.r
+		}
+	}
+	if en.y0 < pill.y1 && en.x1 > pill.x0 {
+		if gap := en.y0 - pill.y1; gap < 6 {
+			t.Errorf("English label %.1f pt under the badge text", gap)
+		}
+	}
+	g := fgGeom(*d.FG, pl.cw-2*pl.m.pad)
+	if gap := g.en.y0 - g.pill.y1; gap < 6 {
+		t.Errorf("English label %.1f pt below the badge box, want >= 6", gap)
+	}
+	if bottom := card.y1 - maxB; math.Abs(bottom-pl.m.pad) > 3 {
+		t.Errorf("F&G bottom padding %.1f vs top padding %.1f", bottom, pl.m.pad)
+	}
+}
+
+func TestZebraClippedToCardCorners(t *testing.T) {
+	d := variantCases()["production"]
+	pl := planFor(t, d)
+	renderMu.Lock()
+	defer renderMu.Unlock()
+	img, _ := drawTraced(pl)
+	for _, c := range planCards(pl) {
+		if c.source != "Doji" { // two rows: the last row is a striped one
+			continue
+		}
+		px, py := int(c.r.x0*imgScale)+1, int(c.r.y1*imgScale)-2
+		if got := rgbaOf(img.At(px, py)); got == colZebra {
+			t.Errorf("zebra band pokes out of the card's bottom-left corner at %d,%d", px, py)
+		}
+		mid := rgbaOf(img.At(int((c.r.x0+c.r.x1)/2*imgScale), int((c.r.y1-pl.m.padBottom-3)*imgScale)))
+		if mid != colZebra {
+			t.Errorf("last row of Doji is not striped: %v", mid)
+		}
+		return
+	}
+	t.Fatal("Doji card not found")
+}
+
+func TestAbsurdContentFallsBackValidly(t *testing.T) {
+	d := sampleReportData(26500, imgFG(20, "Extreme Fear"))
+	long := "Một Nguồn Vàng Có Cái Tên Dài Một Cách Vô Lý " + strings.Repeat("Siêu ", 30)
+	d.Gold[long] = []pricetracker.Price{{Type: "VÀNG MIẾNG SJC", BuyPrice: 9.9e15, SellPrice: 9.9e15, Unit: "nghìn/chỉ", Currency: "VND"}}
+	pl := planFor(t, d)
+	if pl.cols != 1 || pl.cw <= maxCardW {
+		t.Fatalf("expected a widened single column, got %d cols at %v", pl.cols, pl.cw)
+	}
+	checkPlan(t, d, pl)
+	b, err := renderReportPNG(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decodePNG(t, b).Bounds().Dx() <= 1000 {
+		t.Fatal("fallback image not widened")
+	}
+	// content nothing can hold: error, never an image with flagged geometry
+	d.Gold[strings.Repeat("Vô Cùng Dài ", 400)] = d.Gold[long]
+	if out, err := renderReportPNG(d); err == nil || out != nil {
+		t.Fatalf("want errLayoutInvalid, got %d bytes, %v", len(out), err)
+	}
+}
+
+func TestHeaderFooterFit(t *testing.T) {
+	if err := loadFonts(); err != nil {
+		t.Fatal(err)
+	}
+	renderMu.Lock()
+	defer renderMu.Unlock()
+	d := sampleReportData(26500, nil)
+	if !headerFits(d, 700) || !footerFits(d, 700) {
+		t.Fatal("normal header/footer should fit 700 pt")
+	}
+	if headerFits(d, 120) || footerFits(d, 60) {
+		t.Fatal("header/footer must not fit a tiny width")
+	}
+	d.Title = strings.Repeat("Tiêu đề rất dài ", 10)
+	if headerFits(d, 700) {
+		t.Fatal("a very long title must be flagged")
+	}
 }
 
 func TestAspectRuleDegradesGracefully(t *testing.T) {
@@ -174,133 +531,22 @@ func TestAspectRuleDegradesGracefully(t *testing.T) {
 	}
 	renderMu.Lock()
 	defer renderMu.Unlock()
-	for cols := 1; cols <= maxCols; cols++ {
-		for cw := minCardW; cw <= maxCardW; cw += stepCardW {
-			if o := makePlan(d, squareMetrics, cols, cw); o.side() < pl.side()-1e-9 {
+	for cw := minCardW; cw <= maxCardW; cw += stepCardW {
+		items := buildItems(squareMetrics, cw, d)
+		for cols := 1; cols <= maxCols; cols++ {
+			if o := makePlan(d, squareMetrics, items, cols, cw); !o.bad && o.side() < pl.side()-1e-9 {
 				t.Fatalf("plan side %.0f but %d cols @%.0f has %.0f", pl.side(), cols, cw, o.side())
 			}
 		}
 	}
 }
 
-func TestProductionColumnsBalanced(t *testing.T) {
+func TestProductionCompact(t *testing.T) {
 	pl := planFor(t, variantCases()["production"])
-	if pl.cols != 2 {
-		t.Fatalf("production report should use 2 columns, got %d", pl.cols)
+	if pl.cols != 2 || pl.side() > 800 {
+		t.Fatalf("production canvas %vx%v with %d columns", pl.W, pl.H, pl.cols)
 	}
-	lo, hi := math.Min(pl.colHeights[0], pl.colHeights[1]), math.Max(pl.colHeights[0], pl.colHeights[1])
-	if lo/hi < 0.9 {
-		t.Fatalf("columns unbalanced: %v", pl.colHeights)
-	}
-	if !pl.aspectOK || pl.W > 760 {
-		t.Fatalf("production canvas %vx%v not compact near-square", pl.W, pl.H)
-	}
-	if pl.body() < 7 {
-		t.Fatalf("body px at Desktop %.2f too small", pl.body())
+	if r := pl.W / pl.H; r > 1.25 || r < 0.9 {
+		t.Fatalf("production aspect %.2f", r)
 	}
 }
-
-func (p plan) body() float64 { return 28 * 430 / (p.side() * imgScale) }
-
-func TestPartition(t *testing.T) {
-	cases := []struct {
-		hs   []float64
-		k    int
-		want []int
-	}{
-		{[]float64{100, 100, 100, 100}, 2, []int{0, 0, 1, 1}},
-		{[]float64{500, 50, 50, 50, 50}, 2, []int{0, 1, 1, 1, 1}},
-		{[]float64{80, 300, 120, 100}, 2, []int{0, 1, 0, 0}},
-		{[]float64{10, 10, 10}, 1, []int{0, 0, 0}},
-	}
-	for _, c := range cases {
-		got := partition(c.hs, c.k)
-		if fmt.Sprint(got) != fmt.Sprint(c.want) {
-			t.Errorf("partition(%v,%d)=%v want %v", c.hs, c.k, got, c.want)
-		}
-		if fmt.Sprint(partition(c.hs, c.k)) != fmt.Sprint(got) {
-			t.Error("not deterministic")
-		}
-	}
-	many := make([]float64, 15)
-	for i := range many {
-		many[i] = float64(10 + i)
-	}
-	sums := make([]float64, 3)
-	for i, c := range partition(many, 3) {
-		sums[c] += many[i]
-	}
-	if maxF(sums)-math.Min(sums[0], math.Min(sums[1], sums[2])) > 30 {
-		t.Errorf("greedy fallback unbalanced: %v", sums)
-	}
-}
-
-func TestChosenWidthGeometry(t *testing.T) {
-	for name, d := range variantCases() {
-		t.Run(name, func(t *testing.T) {
-			pl := planFor(t, d)
-			if pl.bad {
-				t.Fatalf("plan at card %v has colliding geometry", pl.cw)
-			}
-			renderMu.Lock()
-			defer renderMu.Unlock()
-			m, cwc := pl.m, pl.cw-2*pl.m.pad
-			for src, ps := range d.Gold {
-				idx := changeIndex(d.Changes, src)
-				for _, g := range goldGroups(src, ps) {
-					wp, wc := goldColWidths(g, idx)
-					eDS, eDB, eS, eB, nameW := goldCols(m, cwc, wp, wc)
-					if nameW < minNameW || eB-wp < nameW || eS-wp < eB+m.goldGap-1e-9 || eDB-wc < eS+m.goldGap-1e-9 || eDS-wc < eDB+m.goldGap-1e-9 {
-						t.Errorf("%s: gold columns collide: %v %v %v %v name %v", src, eDS, eDB, eS, eB, nameW)
-					}
-					for i, n := range g.names {
-						lines := wrapName(n, face(wRegular, 14), nameW)
-						if strings.ReplaceAll(strings.Join(lines, ""), " ", "") != strings.ReplaceAll(n, " ", "") {
-							t.Errorf("%s: name %d truncated: %q", src, i, lines)
-						}
-						for _, l := range lines {
-							if textW(face(wRegular, 14), l) > nameW+0.01 {
-								t.Errorf("%s: line %q wider than %v", src, l, nameW)
-							}
-						}
-					}
-				}
-			}
-			for _, ps := range d.Crypto {
-				showVND := false
-				for _, p := range ps {
-					showVND = showVND || (d.VNDRate > 0 && p.Currency == "USD" && p.BuyPrice*d.VNDRate >= 1)
-				}
-				eU := cryptoPriceEdge(m, cwc, showVND)
-				for _, p := range ps {
-					if !showCrypto(p) {
-						continue
-					}
-					L := layoutCryptoRow(m, p, eU)
-					if L.off == 0 || L.tickerBox.x1 >= L.priceBox.x0 || L.iconBox.intersects(L.tickerBox) || L.iconBox.intersects(L.priceBox) {
-						t.Errorf("%s: ticker/icon crowds price", p.Type)
-					}
-					for _, nb := range L.nameBoxes {
-						if nb.intersects(L.priceBox) || nb.x1 > eU {
-							t.Errorf("%s: name %+v hits price %+v", p.Type, nb, L.priceBox)
-						}
-					}
-					if want := imgDisplayName(p.Type); !strings.EqualFold(L.ticker, want) && strings.ReplaceAll(strings.Join(L.name, ""), " ", "") != strings.ReplaceAll(want, " ", "") {
-						t.Errorf("%s: crypto name truncated: %q", p.Type, L.name)
-					}
-				}
-			}
-			if d.FG != nil && fgGeom(*d.FG, cwc).collides(cwc) {
-				t.Error("F&G text collides")
-			}
-		})
-	}
-}
-
-func TestSquareMetricsAreCompatibleWithMinimums(t *testing.T) {
-	if squareMetrics.cryptoVNDW < 100 {
-		t.Fatal("VND column narrower than its widest value")
-	}
-}
-
-func rgbaOf(c color.Color) color.RGBA { return color.RGBAModel.Convert(c).(color.RGBA) }

@@ -137,12 +137,12 @@ func countNear(img image.Image, want color.RGBA, tol int) int {
 // Golden hashes pin the exact bytes at 2×. Regenerate deliberately when the
 // design changes: go test -run TestImageGolden -v prints the new values.
 var goldenHashes = map[string]string{
-	"report-vnd":          "7db7f83d4dcea54e6d7747c1273440f0baa98fbe19ad9dfb33f9f28130d0e655",
-	"report-no-vnd":       "92a2a220bf3f8637c39b6f71e1d8140898aff8d1723910d43ce1571fb60aa6a3",
-	"report-greed":        "ea0864e71aadfc934b253f4882abbdf0d8e00194278011724b96b684d01ab727",
-	"report-na-fg":        "dff8cec5c021a7b7cd8209aa49d9e22617ccd4e2093e231fbb0ab14ce5a7f3cb",
-	"report-crypto-worst": "fd23da697f52f4e2d86bca529065e689a101d50ad8d7b703a12773e241820256",
-	"report-long":         "a02376f1f913f9c900b0c9f7021a1663a049f0e5814d215555fdc9a4335181f9",
+	"report-vnd":          "a8ac3bc4a8b79c1433e4eeb7b729a99468e731db8b21bdaf750f3519003911f8",
+	"report-no-vnd":       "913bf6f067d9be9df4301bee215dc7a41c5e0edfe460e04dfde64fa156fb7166",
+	"report-greed":        "dd09677b6e680ac683f539f3e241430f32e57f8ab0d8fd00f8fe5cca082cc50a",
+	"report-na-fg":        "772c43bb461435cc0a2eea30fbd4d89faf91afa9694769802c6799fab9e494d1",
+	"report-crypto-worst": "dab91cb203fc493778a0c077260545030a913b7faebe304acdfd95cd075c72a6",
+	"report-long":         "1dde811518b59ea88a1d3e3efa44d219422bc2df1a0edc9999bbf30b794590ed",
 	"alert":               "835ef35623a20f88a819ec03e7c5768b7284a74e0e0e3606fb900b6aa27646d8",
 }
 
