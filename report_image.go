@@ -32,16 +32,16 @@ var (
 	fontBoldTTF []byte
 )
 
-// Logical canvas: 480 pt wide, drawn at 2× = 960 px. Telegram scales the photo
-// to the ~375 pt bubble (×0.78), so 14 pt body text reads at ≈10.9 pt.
+// Logical canvas drawn at 2×. The gold-watch alert is one 480 pt column
+// (960 px); the scheduled report is a near-square multi-column canvas whose
+// size comes from planLayout.
 const (
-	imgW      = 480
-	imgMargin = 16
-	cardPad   = 14
-	cardGap   = 12
-	cardR     = 14
-	rowPadY   = 8
-	lineH     = 19.0
+	minNameW   = 122.0 // narrowest gold name column the planner accepts
+	minTextGap = 12.0  // smallest measured gap between neighbouring texts
+	minNameGap = 7.0   // name/ticker to price (≥ 14 px)
+	imgW       = 480
+	cardR      = 14
+	lineH      = 19.0
 )
 
 type weight int
@@ -88,6 +88,8 @@ func face(w weight, pt float64) font.Face {
 
 type block struct {
 	h    float64
+	rows int  // data rows the card shows (0 for N/A and Fear & Greed cards)
+	bad  bool // geometry constraint violated at this card width (planner skips it)
 	draw func(c *canvas, x, y, w float64)
 }
 
@@ -143,31 +145,14 @@ func renderReportPNG(d imageData) (out []byte, err error) {
 	if err := loadFonts(); err != nil {
 		return nil, err
 	}
-	blocks := []block{headerBlock(d)}
-	for _, src := range sortedKeys(d.Gold) {
-		blocks = append(blocks, goldBlocks(d, src, d.Gold[src])...)
+	pl, err := planLayout(d)
+	if err != nil {
+		return nil, err
 	}
-	for _, src := range sortedKeys(d.Crypto) {
-		blocks = append(blocks, cryptoBlock(d, src, d.Crypto[src]))
-	}
-	if d.FG != nil {
-		blocks = append(blocks, fearGreedBlock(*d.FG))
-	}
-	blocks = append(blocks, footerBlock(d))
-
-	total := float64(imgMargin)
-	for _, b := range blocks {
-		total += b.h
-	}
-	total += imgMargin
-	img := image.NewRGBA(image.Rect(0, 0, imgW*imgScale, int(math.Ceil(total*imgScale))))
+	img := image.NewRGBA(image.Rect(0, 0, int(math.Round(pl.W*imgScale)), int(math.Ceil(pl.H*imgScale))))
 	cv := &canvas{img: img}
-	cv.rect(0, 0, imgW, total, colBG)
-	y := float64(imgMargin)
-	for _, b := range blocks {
-		b.draw(cv, imgMargin, y, imgW-2*imgMargin)
-		y += b.h
-	}
+	cv.rect(0, 0, pl.W, pl.H, colBG)
+	pl.draw(cv)
 	var buf bytes.Buffer
 	if err := (&png.Encoder{CompressionLevel: png.DefaultCompression}).Encode(&buf, img); err != nil {
 		return nil, err
@@ -176,7 +161,7 @@ func renderReportPNG(d imageData) (out []byte, err error) {
 }
 
 func headerBlock(d imageData) block {
-	return block{h: 62, draw: func(c *canvas, x, y, w float64) {
+	return block{h: headerH, draw: func(c *canvas, x, y, w float64) {
 		c.roundRect(x+2, y+8, 5, 30, 2.5, colAccent)
 		tx := x + 18
 		if d.GoldHeader {
@@ -190,44 +175,66 @@ func headerBlock(d imageData) block {
 	}}
 }
 
+// headerFits and footerFit measure the full-width header/footer text against
+// the content width w, so no text runs into its neighbour or off the canvas.
+func headerFits(d imageData, w float64) bool {
+	tx := 18.0
+	if d.GoldHeader {
+		tx += headerIconOff
+	}
+	left := math.Max(tx+textW(face(wBold, 24), d.Title), tx+textW(face(wRegular, 12.5), d.Subtitle))
+	right := math.Max(textW(face(wBold, 20), d.Now.Format("15:04")), textW(face(wRegular, 12.5), d.Now.Format("02/01/2006")))
+	return left+minTextGap <= w-2-right
+}
+
+func footerFits(d imageData, w float64) bool { return textW(face(wRegular, 12), d.Footer) <= w }
+
 func footerBlock(d imageData) block {
-	return block{h: 26, draw: func(c *canvas, x, y, w float64) {
+	return block{h: footerH, draw: func(c *canvas, x, y, w float64) {
 		f := face(wRegular, 12)
 		c.text(d.Footer, x+(w-textW(f, d.Footer))/2, y+17, f, colMuted)
 	}}
 }
 
 // cardBlock wraps content rows in a rounded card.
-func cardBlock(contentH float64, content func(c *canvas, x, y, w float64)) block {
-	h := contentH + cardPad + 8
-	return block{h: h + cardGap, draw: func(c *canvas, x, y, w float64) {
+func cardBlock(m metrics, rows int, contentH float64, content func(c *canvas, x, y, w float64)) block {
+	h := contentH + m.pad + m.padBottom
+	return block{h: h + m.gap, rows: rows, draw: func(c *canvas, x, y, w float64) {
 		c.roundRect(x, y, w, h, cardR, colLine)
 		c.roundRect(x+0.5, y+0.5, w-1, h-1, cardR-0.5, colCard)
-		content(c, x+cardPad, y+cardPad, w-2*cardPad)
+		content(c, x+m.pad, y+m.pad, w-2*m.pad)
 	}}
 }
 
-func titleRow(c *canvas, x, y, w float64, title, aside string, icon iconKind) {
+// titleFits reports whether a card title (after its optional icon) clears its
+// right-aligned aside by minTextGap and the content edge w.
+func titleFits(title, aside string, f, af font.Face, icon bool, w float64) bool {
+	right := textW(f, title)
+	if icon {
+		right += sectionIconOff
+	}
+	if aside == "" {
+		return right <= w
+	}
+	return right+minTextGap <= w-textW(af, aside)
+}
+
+func titleRow(m metrics, c *canvas, x, y, w float64, title, aside string, icon iconKind) {
 	right := x + w
+	base := y + m.titleH - 11
 	if icon != iconNone {
-		c.sectionIcon(icon, x+sectionIconS/2, y+21-5.5, sectionIconS)
+		c.sectionIcon(icon, x+sectionIconS/2, base-5.5, sectionIconS)
 		x += sectionIconOff
 	}
-	c.text(title, x, y+21, face(wBold, 17), colText)
+	c.text(title, x, base, face(wBold, 17), colText)
 	if aside != "" {
-		c.textRight(aside, right, y+21, face(wRegular, 12.5), colMuted)
+		c.textRight(aside, right, base, face(wRegular, 12.5), colMuted)
 	}
 }
 
-const titleH = 32.0
-const headH = 22.0
-
-func colHeads(c *canvas, y float64, heads []string, rights []float64) {
+func colHeads(m metrics, c *canvas, y float64, heads []string, rights []float64) {
 	for i, h := range heads {
-		lines := strings.Split(h, "\n")
-		for li, l := range lines {
-			c.textRight(l, rights[i], y+15+float64(li)*13, face(wMedium, 11.5), colMuted)
-		}
+		c.textRight(h, rights[i], y+m.headH-7, face(wMedium, 11.5), colMuted)
 	}
 }
 
@@ -322,17 +329,40 @@ type goldGroup struct {
 	names []string
 }
 
-const goldColW, goldGap = 60.0, 10.0
-
 // goldCols are the right edges of the Bán %, Mua %, Bán, Mua columns and the
-// name column width, relative to the card content's left edge.
-func goldCols() (eDS, eDB, eS, eB, nameW float64) {
-	eDS = float64(imgW - 2*imgMargin - 2*cardPad)
-	eDB = eDS - goldColW - goldGap
-	eS = eDB - goldColW - goldGap
-	eB = eS - goldColW - goldGap
-	nameW = eB - goldColW - 2*goldGap
+// name column width, relative to the card content's left edge; contentW is the
+// card's content width.
+// wp and wc are the measured price and change column widths; they apply only
+// when m.fitCols is set (the report), the alert keeps fixed goldColW columns.
+func goldCols(m metrics, contentW, wp, wc float64) (eDS, eDB, eS, eB, nameW float64) {
+	if !m.fitCols {
+		wp, wc = m.goldColW, m.goldColW
+	}
+	eDS = contentW
+	eDB = eDS - wc - m.goldGap
+	eS = eDB - wc - m.goldGap
+	eB = eS - wp - m.goldGap
+	nameW = eB - wp - 2*m.goldGap
+	if m.fitCols {
+		nameW = eB - wp - m.nameGap
+	}
 	return
+}
+
+// goldColWidths measures the widest price and change text (headers included).
+func goldColWidths(g goldGroup, idx map[string]pricetracker.PriceChange) (wp, wc float64) {
+	num, chg := face(wMedium, 14), face(wMedium, 13)
+	wp = math.Max(textW(face(wMedium, 11.5), "Mua"), textW(face(wMedium, 11.5), "Bán"))
+	wc = math.Max(textW(face(wMedium, 11.5), "% Mua"), textW(face(wMedium, 11.5), "% Bán"))
+	for _, p := range g.rows {
+		wp = math.Max(wp, math.Max(numW(num, formatPrice(p.BuyPrice)), numW(num, formatPrice(p.SellPrice))))
+		ch, known := idx[p.Type]
+		for _, v := range []float64{ch.BuyChange, ch.SellChange} {
+			t, _ := changeText(v, known)
+			wc = math.Max(wc, numW(chg, t))
+		}
+	}
+	return math.Ceil(wp), math.Ceil(wc)
 }
 
 func goldGroups(source string, prices []pricetracker.Price) []goldGroup {
@@ -363,31 +393,45 @@ func goldGroups(source string, prices []pricetracker.Price) []goldGroup {
 	return groups
 }
 
-func naBlock(source string, icon iconKind) block {
-	h := 44.0
-	return block{h: h + cardGap, draw: func(c *canvas, x, y, w float64) {
+func naBlock(m metrics, cw float64, source string, icon iconKind) block {
+	h := m.naH
+	bad := m.fitCols && !titleFits(cleanName(source), "N/A", face(wBold, 16), face(wMedium, 14), icon != iconNone, cw-2*m.pad)
+	return block{h: h + m.gap, bad: bad, draw: func(c *canvas, x, y, w float64) {
 		c.roundRect(x, y, w, h, cardR, colLine)
 		c.roundRect(x+0.5, y+0.5, w-1, h-1, cardR-0.5, colCard)
-		tx := x + cardPad
+		tx := x + m.pad
+		base := y + h - 16
 		if icon != iconNone {
-			c.sectionIcon(icon, tx+sectionIconS/2, y+28-5, sectionIconS)
+			c.sectionIcon(icon, tx+sectionIconS/2, base-5, sectionIconS)
 			tx += sectionIconOff
 		}
-		c.text(cleanName(source), tx, y+28, face(wBold, 16), colText)
-		c.textRight("N/A", x+w-cardPad, y+28, face(wMedium, 14), colMuted)
+		c.text(cleanName(source), tx, base, face(wBold, 16), colText)
+		c.textRight("N/A", x+w-m.pad, base, face(wMedium, 14), colMuted)
 	}}
 }
 
-func zebra(c *canvas, x, y, w, h float64, i int) {
-	if i%2 == 1 {
-		c.rect(x-cardPad+1, y, w+2*cardPad-2, h, colZebra)
+// zebra paints the odd-row band across the card; in the report it is clipped
+// to the card's rounded corners (card is the card's outer box).
+func zebra(m metrics, c *canvas, x, y, w, h float64, i int, card rectF) {
+	if i%2 == 0 {
+		return
 	}
+	if m.fitCols {
+		c.bandClipped(x-m.pad+1, y, w+2*m.pad-2, h, card, cardR, colZebra)
+		return
+	}
+	c.rect(x-m.pad+1, y, w+2*m.pad-2, h, colZebra)
 }
 
-func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block {
+func cardBox(m metrics, x, y, w, contentH float64) rectF {
+	return rectF{x - m.pad, y - m.pad, x + w + m.pad, y - m.pad + contentH + m.pad + m.padBottom}
+}
+
+// goldBlocks lays one source's unit groups out in a card of outer width cw.
+func goldBlocks(m metrics, cw float64, d imageData, source string, prices []pricetracker.Price) []block {
 	groups := goldGroups(source, prices)
 	if len(groups) == 0 {
-		return []block{naBlock(source, iconGold)}
+		return []block{naBlock(m, cw, source, iconGold)}
 	}
 	idx := changeIndex(d.Changes, source)
 	var out []block
@@ -398,30 +442,31 @@ func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block
 			lines []string
 			h     float64
 		}
-		const colW, gap = goldColW, goldGap
-		eDS, eDB, eS, eB, nameW := goldCols()
+		wp, wc := goldColWidths(g, idx)
+		eDS, eDB, eS, eB, nameW := goldCols(m, cw-2*m.pad, wp, wc)
 		rows := make([]row, len(g.rows))
-		contentH := titleH + headH + 4
+		contentH := m.titleH + m.headH + 4
 		for i := range g.rows {
 			lines := wrapName(g.names[i], nameF, nameW)
-			rows[i] = row{lines, 2*rowPadY + float64(len(lines))*lineH}
+			rows[i] = row{lines, 2*m.rowPadY + float64(len(lines))*lineH}
 			contentH += rows[i].h
 		}
 		title := cleanName(source)
 		if a, ok := tableSourceAlias[source]; ok {
 			title = a
 		}
-		out = append(out, cardBlock(contentH, func(c *canvas, x, y, w float64) {
-			titleRow(c, x, y, w, title, g.unit, iconGold)
-			y += titleH
-			colHeads(c, y, []string{"Mua", "Bán", "% Mua", "% Bán"}, []float64{x + eB, x + eS, x + eDB, x + eDS})
-			y += headH
+		blk := cardBlock(m, len(g.rows), contentH, func(c *canvas, x, y, w float64) {
+			startY := y
+			titleRow(m, c, x, y, w, title, g.unit, iconGold)
+			y += m.titleH
+			colHeads(m, c, y, []string{"Mua", "Bán", "% Mua", "% Bán"}, []float64{x + eB, x + eS, x + eDB, x + eDS})
+			y += m.headH
 			c.rect(x, y+1, w, 1, colLine)
 			y += 4
 			for i, p := range g.rows {
 				r := rows[i]
-				zebra(c, x, y, w, r.h, i)
-				base := y + rowPadY + 14
+				zebra(m, c, x, y, w, r.h, i, cardBox(m, x, startY, w, contentH))
+				base := y + m.rowPadY + 14
 				for li, l := range r.lines {
 					c.text(l, x, base+float64(li)*lineH, nameF, colText)
 				}
@@ -436,7 +481,9 @@ func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block
 				c.numRight(s, x+eDS, ny, face(wMedium, 13), col)
 				y += r.h
 			}
-		}))
+		})
+		blk.bad = m.fitCols && (nameW < minNameW || !titleFits(title, g.unit, face(wBold, 17), face(wRegular, 12.5), true, cw-2*m.pad))
+		out = append(out, blk)
 	}
 	return out
 }
@@ -455,9 +502,11 @@ const (
 	nameLineH = 15.0
 )
 
-const cryptoGap, cryptoChgW, cryptoVNDW = 20.0, 52.0, 108.0
-
 type rectF struct{ x0, y0, x1, y1 float64 }
+
+func (a rectF) inflateX(d float64) rectF { return rectF{a.x0 - d, a.y0, a.x1 + d, a.y1} }
+
+func (a rectF) inflate(d float64) rectF { return rectF{a.x0 - d, a.y0 - d, a.x1 + d, a.y1 + d} }
 
 func (a rectF) intersects(b rectF) bool {
 	return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
@@ -477,10 +526,10 @@ type cryptoRow struct {
 	priceBox  rectF
 }
 
-func layoutCryptoRow(p pricetracker.Price, eU float64) cryptoRow {
+func layoutCryptoRow(m metrics, p pricetracker.Price, eU float64) cryptoRow {
 	tk, name := cryptoLabel(p)
 	bf, nf, num := face(wBold, 14), face(wRegular, 12), face(wMedium, 14)
-	r := cryptoRow{ticker: tk, base: rowPadY + 14, h: 2*rowPadY + lineH}
+	r := cryptoRow{ticker: tk, base: m.rowPadY + 14, h: 2*m.rowPadY + lineH}
 	pw := numW(num, formatUSD(p.BuyPrice))
 	r.off = coinIconOff
 	if coinIconOff+textW(bf, tk)+6 > eU-pw {
@@ -508,15 +557,6 @@ func layoutCryptoRow(p pricetracker.Price, eU float64) cryptoRow {
 	return r
 }
 
-// cryptoPriceEdge is the price column's right edge (card-content coordinates).
-func cryptoPriceEdge(showVND bool) float64 {
-	e := float64(imgW - 2*imgMargin - 2*cardPad)
-	if showVND {
-		e -= cryptoVNDW + cryptoGap
-	}
-	return e - cryptoChgW - cryptoGap
-}
-
 const changeColHead = "24h"
 
 func cryptoChange(p pricetracker.Price) (string, color.RGBA) {
@@ -526,7 +566,7 @@ func cryptoChange(p pricetracker.Price) (string, color.RGBA) {
 	return changeText(*p.Change24h, true)
 }
 
-func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block {
+func cryptoBlock(m metrics, cw float64, d imageData, source string, prices []pricetracker.Price) block {
 	var rows []pricetracker.Price
 	for _, p := range prices {
 		if showCrypto(p) {
@@ -534,7 +574,7 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 		}
 	}
 	if len(rows) == 0 {
-		return naBlock(source, iconCrypto)
+		return naBlock(m, cw, source, iconCrypto)
 	}
 	vndText := func(p pricetracker.Price) string {
 		x := p.BuyPrice * d.VNDRate
@@ -547,8 +587,18 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 	for _, p := range rows {
 		showVND = showVND || vndText(p) != ""
 	}
-	contentW := float64(imgW - 2*imgMargin - 2*cardPad)
-	const gap, chgW, vndW = cryptoGap, cryptoChgW, cryptoVNDW
+	contentW := cw - 2*m.pad
+	gap, chgW, vndW := m.cryptoGap, m.cryptoChgW, m.cryptoVNDW
+	if m.fitCols {
+		chgW = textW(face(wMedium, 11.5), changeColHead)
+		vndW = textW(face(wMedium, 11.5), "VND")
+		for _, p := range rows {
+			t, _ := cryptoChange(p)
+			chgW = math.Max(chgW, numW(face(wMedium, 13), t))
+			vndW = math.Max(vndW, numW(face(wMedium, 14), vndText(p)))
+		}
+		chgW, vndW = math.Ceil(chgW), math.Ceil(vndW)
+	}
 	heads := []string{"Giá USD", changeColHead}
 	var eV, eC float64
 	if showVND {
@@ -560,29 +610,37 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 	}
 	eU := eC - chgW - gap
 	layouts := make([]cryptoRow, len(rows))
-	contentH := titleH + headH + 4
+	contentH := m.titleH + m.headH + 4
 	for i, p := range rows {
-		layouts[i] = layoutCryptoRow(p, eU)
+		layouts[i] = layoutCryptoRow(m, p, eU)
 		contentH += layouts[i].h
 	}
 	if showVND {
 		contentH += 26
 	}
 	num := face(wMedium, 14)
-	return cardBlock(contentH, func(c *canvas, x, y, w float64) {
-		titleRow(c, x, y, w, cleanName(source), "", iconCrypto)
-		y += titleH
+	bad := m.fitCols && !titleFits(cleanName(source), "", face(wBold, 17), nil, true, contentW)
+	for _, L := range layouts {
+		bad = bad || L.off == 0 || L.priceBox.x0 < 0 || L.tickerBox.x1+minNameGap > L.priceBox.x0
+		for _, nb := range L.nameBoxes {
+			bad = bad || nb.intersects(L.priceBox.inflateX(minNameGap)) || nb.x1 > eU
+		}
+	}
+	blk := cardBlock(m, len(rows), contentH, func(c *canvas, x, y, w float64) {
+		startY := y
+		titleRow(m, c, x, y, w, cleanName(source), "", iconCrypto)
+		y += m.titleH
 		rights := []float64{x + eU, x + eC}
 		if showVND {
 			rights = append(rights, x+eV)
 		}
-		colHeads(c, y, heads, rights)
-		y += headH
+		colHeads(m, c, y, heads, rights)
+		y += m.headH
 		c.rect(x, y+1, w, 1, colLine)
 		y += 4
 		for i, p := range rows {
 			L := layouts[i]
-			zebra(c, x, y, w, L.h, i)
+			zebra(m, c, x, y, w, L.h, i, cardBox(m, x, startY, w, contentH))
 			base := y + L.base
 			if L.off > 0 {
 				c.coinMark(L.ticker, x+L.iconBox.x0+coinIconS/2, y+(L.iconBox.y0+L.iconBox.y1)/2, coinIconS)
@@ -612,12 +670,90 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 			c.text("₫ theo "+pricetracker.VNDLabel, x, y+19, face(wRegular, 11.5), colMuted)
 		}
 	})
+	blk.bad = bad
+	return blk
 }
 
-func fearGreedBlock(f pricetracker.FearGreed) block {
+// fgBoxes is the Fear & Greed card's text geometry relative to the content
+// origin; w is the content width.
+type fgBoxes struct {
+	label, vn, en, delta rectF
+	pill                 rectF // zero when the reading is not extreme
+	gauge, gaugeLbl      rectF // gauge incl. marker, and its end labels
+	hasEn, hasPill       bool
+	wide                 bool // full-width tail: gauge sits right of the text
+	tx, pillW            float64
+	gx0, gw, gy, lblDy   float64
+	vnText, enText       string
+}
+
+// collides reports text running past the content edge or into the badge.
+// fgBadgeGap is the measured clearance (pt, ≥ 12 px) between the badge and any text.
+const fgBadgeGap = 6.0
+
+// fgWideMin is the content width from which the full-width tail puts the gauge
+// beside the text instead of beneath it.
+const fgWideMin = 520.0
+
+func (g fgBoxes) collides(w float64) bool {
+	rs := []rectF{g.label, g.vn, g.delta}
+	if g.hasEn {
+		rs = append(rs, g.en)
+	}
+	for _, r := range rs {
+		if r.x1 > w || (g.hasPill && r.intersects(g.pill.inflate(fgBadgeGap))) || r.intersects(g.gauge.inflate(fgBadgeGap)) || r.intersects(g.gaugeLbl.inflate(fgBadgeGap)) {
+			return true
+		}
+	}
+	return g.hasPill && g.pill.intersects(g.gauge.inflate(fgBadgeGap))
+}
+
+func fgGeom(f pricetracker.FearGreed, w float64) fgBoxes {
+	g := fgBoxes{tx: 66}
+	lf, vf, sf := face(wMedium, 12), face(wBold, 17), face(wRegular, 12)
+	g.label = rectF{g.tx, 14 - 9, g.tx + textW(lf, "Fear & Greed Index"), 14 + 3}
+	g.vnText, g.enText = pricetracker.UnknownLabel, ""
+	if f.Classification != "" && f.ClassificationVN() != "" {
+		g.vnText, g.enText = f.ClassificationVN(), f.Classification
+	}
+	vw := textW(vf, g.vnText)
+	g.vn = rectF{g.tx, 33 - 13, g.tx + vw, 33 + 4}
+	if g.enText != "" {
+		g.hasEn = true
+		g.en = rectF{g.tx + vw + 8, 33 - 9, g.tx + vw + 8 + textW(sf, g.enText), 33 + 3}
+	}
+	if f.HasPrev {
+		dt := "không đổi so với hôm qua"
+		if f.Change != 0 {
+			dt = fmt.Sprintf("%+d so với hôm qua", f.Change)
+		}
+		g.delta = rectF{g.tx, 52 - 9, g.tx + 14 + textW(sf, dt), 52 + 3}
+	}
+	if f.Extreme() {
+		g.hasPill = true
+		g.pillW = textW(face(wBold, 11), "CỰC ĐOAN") + 34
+		g.pill = rectF{w - g.pillW, -3, w, 17}
+	}
+	tr := math.Max(math.Max(g.vn.x1, g.en.x1), math.Max(g.delta.x1, g.label.x1))
+	if w >= fgWideMin && w-tr-40 >= 260 {
+		g.wide, g.gw, g.gy, g.lblDy = true, math.Min(380, w-tr-40), 34, 26
+		g.gx0 = w - g.gw
+	} else {
+		g.gw, g.gy, g.lblDy = w, 74, 32
+	}
+	g.gauge = rectF{g.gx0 - 9, g.gy - 5, g.gx0 + g.gw + 9, g.gy + 13}
+	g.gaugeLbl = rectF{g.gx0, g.gy + g.lblDy - 9, g.gx0 + g.gw, g.gy + g.lblDy + 3}
+	return g
+}
+
+// contentH is the card's content height: the text ink ends 3 pt under the end
+// labels, and the bottom padding equals the top padding.
+func (g fgBoxes) contentH(m metrics) float64 { return g.gy + g.lblDy + 3 + m.pad - m.padBottom }
+
+func fearGreedBlock(m metrics, cw float64, f pricetracker.FearGreed) block {
 	extreme := f.Extreme()
-	contentH := 52.0 + 22 + 8 + 24
-	return cardBlock(contentH, func(c *canvas, x, y, w float64) {
+	contentH := fgGeom(f, cw-2*m.pad).contentH(m)
+	blk := cardBlock(m, 0, contentH, func(c *canvas, x, y, w float64) {
 		ac := colFear
 		if f.Value >= 75 {
 			ac = colGreed
@@ -630,12 +766,10 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 		vf := face(wBold, 22)
 		vs := strconv.Itoa(f.Value)
 		c.text(vs, x+(52-textW(vf, vs))/2, y+34, vf, badgeTxt)
-		tx := x + 66
+		g := fgGeom(f, w)
+		tx := x + g.tx
 		c.text("Fear & Greed Index", tx, y+14, face(wMedium, 12), colMuted)
-		vn, en := pricetracker.UnknownLabel, ""
-		if f.Classification != "" && f.ClassificationVN() != "" {
-			vn, en = f.ClassificationVN(), f.Classification
-		}
+		vn, en := g.vnText, g.enText
 		lc := colText
 		if extreme {
 			lc = ac
@@ -661,16 +795,16 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 		if extreme {
 			cf := face(wBold, 11)
 			label := "CỰC ĐOAN"
-			cw := textW(cf, label) + 34
+			cw := g.pillW
 			cx := x + w - cw
-			c.roundRect(cx, y+2, cw, 22, 11, mix(colCard, ac, 0.22))
-			c.warnShape(cx+12, y+13, 11, ac, mix(colCard, ac, 0.22))
-			c.text(label, cx+22, y+17.5, cf, ac)
+			c.roundRect(cx, y-3, cw, 20, 10, mix(colCard, ac, 0.22))
+			c.warnShape(cx+12, y+7, 11, ac, mix(colCard, ac, 0.22))
+			c.text(label, cx+22, y+11.5, cf, ac)
 		}
-		gy := y + 52 + 22
+		gy, gx0, gw := y+g.gy, x+g.gx0, g.gw
 		zone := func(from, to float64, col color.RGBA, left, right bool) {
 			r := 4.0
-			x0, x1 := x+w*from/100, x+w*to/100
+			x0, x1 := gx0+gw*from/100, gx0+gw*to/100
 			c.roundRect(x0, gy, x1-x0, 8, r, col)
 			if !left {
 				c.rect(x0, gy, r, 8, col)
@@ -682,7 +816,7 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 		zone(0, 25, mix(colCard, colFear, 0.5), true, false)
 		zone(25, 75, colLine, false, false)
 		zone(75, 100, mix(colCard, colGreed, 0.5), false, true)
-		mx := x + w*float64(clampInt(f.Value, 0, 100))/100
+		mx := gx0 + gw*float64(clampInt(f.Value, 0, 100))/100
 		mc := colText
 		if extreme {
 			mc = ac
@@ -690,9 +824,11 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 		c.roundRect(mx-9, gy-5, 18, 18, 9, colCard)
 		c.roundRect(mx-7, gy-3, 14, 14, 7, mc)
 		lf := face(wRegular, 11)
-		c.text("Sợ hãi", x, gy+32, lf, colMuted)
-		c.textRight("Tham lam", x+w, gy+32, lf, colMuted)
+		c.text("Sợ hãi", gx0, gy+g.lblDy, lf, colMuted)
+		c.textRight("Tham lam", gx0+gw, gy+g.lblDy, lf, colMuted)
 	})
+	blk.bad = fgGeom(f, cw-2*m.pad).collides(cw - 2*m.pad)
+	return blk
 }
 
 func clampInt(v, lo, hi int) int {

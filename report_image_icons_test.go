@@ -62,10 +62,10 @@ func TestIconsDoNotCollideWithText(t *testing.T) {
 	}
 	renderMu.Lock()
 	defer renderMu.Unlock()
-	eU := cryptoPriceEdge(true)
+	eU := 220.0 // alert price edge: 420 - 108 - 20 - 52 - 20
 	for _, c := range []struct{ typ, unit string }{{"Bitcoin", "BTC"}, {"Ethereum", "ETH"}, {"BNB", "BNB"}, {"Pepe", "PEPE"},
 		{"Wrapped Staked Ethereum Liquid Restaking Token", "WSTETH"}} {
-		L := layoutCryptoRow(pricetracker.Price{Type: c.typ, Unit: c.unit, BuyPrice: 1234.5, Currency: "USD"}, eU)
+		L := layoutCryptoRow(alertMetrics, pricetracker.Price{Type: c.typ, Unit: c.unit, BuyPrice: 1234.5, Currency: "USD"}, eU)
 		if L.off == 0 && c.unit != "WSTETH" {
 			t.Errorf("%s: icon unexpectedly dropped", c.typ)
 		}
@@ -89,15 +89,15 @@ func TestCrowdedRowDropsIcon(t *testing.T) {
 	}
 	renderMu.Lock()
 	defer renderMu.Unlock()
-	eU := cryptoPriceEdge(true)
-	crowded := layoutCryptoRow(pricetracker.Price{Type: "Wrapped Staked Ethereum Liquid Restaking Token BNB Edition", Unit: "WSTETH", BuyPrice: 0.000000001234, Currency: "USD"}, eU)
+	eU := 220.0 // alert price edge: 420 - 108 - 20 - 52 - 20
+	crowded := layoutCryptoRow(alertMetrics, pricetracker.Price{Type: "Wrapped Staked Ethereum Liquid Restaking Token BNB Edition", Unit: "WSTETH", BuyPrice: 0.000000001234, Currency: "USD"}, eU)
 	if crowded.off != 0 || crowded.iconBox != (rectF{}) {
 		t.Errorf("crowded row kept its icon: off=%v box=%+v", crowded.off, crowded.iconBox)
 	}
 	if crowded.tickerBox.intersects(crowded.priceBox) {
 		t.Errorf("ticker %+v intersects price %+v", crowded.tickerBox, crowded.priceBox)
 	}
-	normal := layoutCryptoRow(pricetracker.Price{Type: "Bitcoin", Unit: "BTC", BuyPrice: 60809, Currency: "USD"}, eU)
+	normal := layoutCryptoRow(alertMetrics, pricetracker.Price{Type: "Bitcoin", Unit: "BTC", BuyPrice: 60809, Currency: "USD"}, eU)
 	if normal.off != coinIconOff || normal.iconBox == (rectF{}) {
 		t.Errorf("normal row lost its icon: off=%v box=%+v", normal.off, normal.iconBox)
 	}

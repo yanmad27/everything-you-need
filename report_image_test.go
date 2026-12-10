@@ -137,12 +137,12 @@ func countNear(img image.Image, want color.RGBA, tol int) int {
 // Golden hashes pin the exact bytes at 2×. Regenerate deliberately when the
 // design changes: go test -run TestImageGolden -v prints the new values.
 var goldenHashes = map[string]string{
-	"report-vnd":          "04a1cbf416628ff80848768177234be3300dfb7d44b84855734206fc41345bfd",
-	"report-no-vnd":       "5d568d2cbe7d9b77d2871b7fec4f493303b39a2ce032d2a14cfa866f6b02a076",
-	"report-greed":        "589e074f1b00c1d209a72ca3c01bb7884bbbee90bbb3a229b0f463ffbe625282",
-	"report-na-fg":        "f85ab0f10f64c02655ebebcbcc8e88583b5309edcd7d9ceb8bbae118cc1a3f98",
-	"report-crypto-worst": "a6b39c6b919b6772478056b6c7391835be504af6c45c0a282325d936b074fb8a",
-	"report-long":         "f0baf3aebaca0a881efc960c6b500eed6ef867dbd01af911e75438dabfe3cf6d",
+	"report-vnd":          "f7995c814464933e334e018b4c9b2354873227d1435afd3d2d29ecdec48f1519",
+	"report-no-vnd":       "92b1893c0ffddd9dfccff282ce31bb327420a7ac496f892b1e1d8562eb0255bf",
+	"report-greed":        "431f03f96ab57179c76f14d7871b70d0c6bea835a661cdcaf2c0e65d68b6b540",
+	"report-na-fg":        "772c43bb461435cc0a2eea30fbd4d89faf91afa9694769802c6799fab9e494d1",
+	"report-crypto-worst": "77709f2a09173b88da4efaf120943e1d9222039fa532bf1564623d74dd673b16",
+	"report-long":         "6f664a61eb01850c740c7903a77a2c2f4ec000d215c9060b02f4cfa1dcff19ee",
 	"alert":               "835ef35623a20f88a819ec03e7c5768b7284a74e0e0e3606fb900b6aa27646d8",
 }
 
@@ -171,8 +171,12 @@ func TestImageGolden(t *testing.T) {
 				t.Fatal("render not deterministic")
 			}
 			img := decodePNG(t, b)
-			if img.Bounds().Dx() != imgW*imgScale || img.Bounds().Dy() < 600 {
-				t.Fatalf("bad size %v", img.Bounds())
+			if bd := img.Bounds(); name == "alert" {
+				if bd.Dx() != imgW*imgScale || bd.Dy() != 856 {
+					t.Fatalf("alert must stay %dx856, got %v", imgW*imgScale, bd.Size())
+				}
+			} else if bd.Dx() < 800 || bd.Dy() < 800 {
+				t.Fatalf("bad size %v", bd)
 			}
 			if got := color.RGBAModel.Convert(img.At(0, 0)); got != colBG {
 				t.Fatalf("corner %v != bg %v", got, colBG)
