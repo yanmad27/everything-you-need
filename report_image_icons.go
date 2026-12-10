@@ -106,11 +106,3 @@ func (c *canvas) coinMark(ticker string, cx, cy, s float64) {
 		c.text(l, cx-textW(f, l)/2, cy+s*0.23, f, colText)
 	}
 }
-
-func isKnownCoin(ticker string) bool {
-	switch ticker {
-	case "BTC", "ETH", "BNB":
-		return true
-	}
-	return false
-}

@@ -33,8 +33,8 @@ func TestCoinMarks(t *testing.T) {
 			t.Errorf("%q: icon bleeds outside its box", tk)
 		}
 	}
-	if isKnownCoin("PEPE") || !isKnownCoin("BTC") || coinLetter("pepe") != "P" || coinLetter("") != "?" {
-		t.Error("fallback selection wrong")
+	if coinLetter("pepe") != "P" || coinLetter("") != "?" {
+		t.Error("coin letter fallback wrong")
 	}
 }
 
@@ -80,5 +80,25 @@ func TestIconsDoNotCollideWithText(t *testing.T) {
 	}
 	if sectionIconOff <= sectionIconS || headerIconOff <= headerIconS || coinIconOff <= coinIconS {
 		t.Error("icon offsets leave no gap")
+	}
+}
+
+func TestCrowdedRowDropsIcon(t *testing.T) {
+	if err := loadFonts(); err != nil {
+		t.Fatal(err)
+	}
+	renderMu.Lock()
+	defer renderMu.Unlock()
+	eU := cryptoPriceEdge(true)
+	crowded := layoutCryptoRow(pricetracker.Price{Type: "Wrapped Staked Ethereum Liquid Restaking Token BNB Edition", Unit: "WSTETH", BuyPrice: 0.000000001234, Currency: "USD"}, eU)
+	if crowded.off != 0 || crowded.iconBox != (rectF{}) {
+		t.Errorf("crowded row kept its icon: off=%v box=%+v", crowded.off, crowded.iconBox)
+	}
+	if crowded.tickerBox.intersects(crowded.priceBox) {
+		t.Errorf("ticker %+v intersects price %+v", crowded.tickerBox, crowded.priceBox)
+	}
+	normal := layoutCryptoRow(pricetracker.Price{Type: "Bitcoin", Unit: "BTC", BuyPrice: 60809, Currency: "USD"}, eU)
+	if normal.off != coinIconOff || normal.iconBox == (rectF{}) {
+		t.Errorf("normal row lost its icon: off=%v box=%+v", normal.off, normal.iconBox)
 	}
 }
