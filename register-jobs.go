@@ -73,9 +73,18 @@ func registerJobs(scheduler *jobscheduler.JobScheduler, priceService *pricetrack
 			if fearGreed != nil {
 				fgSrc = fearGreed
 			}
-			message := generatePriceNotificationVND(allPrices, changes, lastFetchErr, fearGreedLine(fgSrc), usdVNDRate(allPrices, sharedP2PRate()))
+			fg, fgOK := fetchFearGreed(fgSrc)
+			fgLine := ""
+			var fgPtr *pricetracker.FearGreed
+			if fgOK {
+				fgLine, fgPtr = compactFearGreed(fg), &fg
+			}
+			vndRate := usdVNDRate(allPrices, sharedP2PRate())
+			message := generatePriceNotificationVND(allPrices, changes, lastFetchErr, fgLine, vndRate)
 
-			err = teleService.SendToChannelWithMarkdown(cfg.Telegram.ChannelID, message)
+			imgData := newReportImageData(allPrices, changes, fgPtr, vndRate, nowVN())
+			err = sendWithPhoto(teleService, cfg.Telegram.ChannelID, "price-notification",
+				func() ([]byte, error) { return renderReportPNG(imgData) }, reportCaption(imgData), message)
 			if err != nil {
 				return fmt.Errorf("failed to send notification: %w", err)
 			}
@@ -184,8 +193,9 @@ func registerJobs(scheduler *jobscheduler.JobScheduler, priceService *pricetrack
 
 			message := ""
 			hasChange := false
+			var goldChanges map[string][]pricetracker.PriceChange
 			if lastHistory != nil {
-				goldChanges := goldHistoryService.ComparePrices(goldPrices, lastHistory.Prices)
+				goldChanges = goldHistoryService.ComparePrices(goldPrices, lastHistory.Prices)
 				message, hasChange = generateGoldWatchNotification(goldChanges)
 			}
 
@@ -202,7 +212,9 @@ func registerJobs(scheduler *jobscheduler.JobScheduler, priceService *pricetrack
 				return nil
 			}
 
-			if sendErr := teleService.SendToChannelWithMarkdown(cfg.Telegram.ChannelID, message); sendErr != nil {
+			alertData := newGoldWatchImageData(goldWatchKept(goldChanges), goldChanges, nowVN())
+			if sendErr := sendWithPhoto(teleService, cfg.Telegram.ChannelID, "gold-watch",
+				func() ([]byte, error) { return renderReportPNG(alertData) }, goldWatchCaption(alertData), message); sendErr != nil {
 				return fmt.Errorf("failed to send gold watch notification: %w", sendErr)
 			}
 			log.Printf("gold-watch: change detected, notification sent")
@@ -276,14 +288,8 @@ func registerJobs(scheduler *jobscheduler.JobScheduler, priceService *pricetrack
 // fearGreedLine returns the Telegram (legacy Markdown) Fear & Greed line, or "" (after one log
 // line) when the source is unavailable, so the price message still renders.
 func fearGreedLine(src fearGreedGetter) string {
-	if src == nil {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	f, err := src.Get(ctx)
-	if err != nil {
-		log.Printf("fear&greed unavailable for price update: %v", err)
+	f, ok := fetchFearGreed(src)
+	if !ok {
 		return ""
 	}
 	return compactFearGreed(f)

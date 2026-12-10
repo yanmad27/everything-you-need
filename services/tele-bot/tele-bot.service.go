@@ -5,11 +5,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"everything-you-need/m/services/config"
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
+	"net/url"
 	"time"
 
 	"github.com/submodule-org/submodule.go/v2"
@@ -82,8 +86,68 @@ func (t *TeleBotService) SendReply(_ context.Context, chatID string, replyToMess
 	return t.sendMessage(chatID, text, "", replyToMessageID)
 }
 
+func (t *TeleBotService) base() string {
+	if t.apiBase == "" {
+		return "https://api.telegram.org"
+	}
+	return t.apiBase
+}
+
+// SendPhoto uploads png as a multipart photo to chatID (the same chat_id the
+// text sends use; no thread fields). Errors never include the bot token.
+func (t *TeleBotService) SendPhoto(chatID string, png []byte, caption, parseMode string) error {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("chat_id", chatID)
+	if caption != "" {
+		_ = mw.WriteField("caption", caption)
+	}
+	if parseMode != "" {
+		_ = mw.WriteField("parse_mode", parseMode)
+	}
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", `form-data; name="photo"; filename="report.png"`)
+	h.Set("Content-Type", "image/png")
+	fw, err := mw.CreatePart(h)
+	if err != nil {
+		return fmt.Errorf("sendPhoto: build form: %w", err)
+	}
+	if _, err := fw.Write(png); err != nil {
+		return fmt.Errorf("sendPhoto: build form: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return fmt.Errorf("sendPhoto: build form: %w", err)
+	}
+	req, err := http.NewRequest("POST", fmt.Sprintf("%s/bot%s/sendPhoto", t.base(), t.botToken), &body)
+	if err != nil {
+		return fmt.Errorf("sendPhoto: build request")
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := t.client.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("sendPhoto: request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("sendPhoto: read response: %w", err)
+	}
+	var tr TelegramResponse
+	if json.Unmarshal(raw, &tr) != nil {
+		return fmt.Errorf("sendPhoto: HTTP %d, unparsable response", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK || !tr.Ok {
+		return fmt.Errorf("sendPhoto: HTTP %d: %s", resp.StatusCode, tr.Description)
+	}
+	return nil
+}
+
 func (t *TeleBotService) sendMessage(chatID, text, parseMode string, replyToMessageID int64) error {
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", t.botToken)
+	url := fmt.Sprintf("%s/bot%s/sendMessage", t.base(), t.botToken)
 
 	payload := SendMessageRequest{
 		ChatID:           chatID,

@@ -10,6 +10,8 @@ require (
 	modernc.org/sqlite v1.48.2
 )
 
+require golang.org/x/image v0.12.0
+
 require (
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/buger/jsonparser v1.1.2 // indirect
