@@ -84,7 +84,7 @@ func registerJobs(scheduler *jobscheduler.JobScheduler, priceService *pricetrack
 
 			imgData := newReportImageData(allPrices, changes, fgPtr, vndRate, nowVN())
 			err = sendWithPhoto(teleService, cfg.Telegram.ChannelID, "price-notification",
-				func() ([]byte, error) { return renderReportPNG(imgData) }, reportCaption(imgData), message)
+				func() ([]byte, error) { return renderReportPNG(imgData) }, message)
 			if err != nil {
 				return fmt.Errorf("failed to send notification: %w", err)
 			}
@@ -214,7 +214,7 @@ func registerJobs(scheduler *jobscheduler.JobScheduler, priceService *pricetrack
 
 			alertData := newGoldWatchImageData(goldWatchKept(goldChanges), goldChanges, nowVN())
 			if sendErr := sendWithPhoto(teleService, cfg.Telegram.ChannelID, "gold-watch",
-				func() ([]byte, error) { return renderReportPNG(alertData) }, goldWatchCaption(alertData), message); sendErr != nil {
+				func() ([]byte, error) { return renderReportPNG(alertData) }, message); sendErr != nil {
 				return fmt.Errorf("failed to send gold watch notification: %w", sendErr)
 			}
 			log.Printf("gold-watch: change detected, notification sent")

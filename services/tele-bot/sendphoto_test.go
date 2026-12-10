@@ -58,14 +58,19 @@ func capture(t *testing.T, status int, body string) (*httptest.Server, *captured
 func TestSendPhotoSuccessAndRouting(t *testing.T) {
 	srv, ph := capture(t, 200, `{"ok":true}`)
 	svc := &TeleBotService{botToken: "SECRET-TOKEN", client: srv.Client(), apiBase: srv.URL}
-	if err := svc.SendPhoto("-100777", []byte("\x89PNGdata"), "cap *b*", "Markdown"); err != nil {
+	if err := svc.SendPhoto("-100777", []byte("\x89PNGdata")); err != nil {
 		t.Fatal(err)
 	}
 	if ph.path != "/botSECRET-TOKEN/sendPhoto" || ph.ctype != "image/png" || string(ph.photo) != "\x89PNGdata" {
 		t.Fatalf("bad upload: %+v", ph)
 	}
-	if ph.fields["caption"] != "cap *b*" || ph.fields["parse_mode"] != "Markdown" {
-		t.Fatalf("fields: %v", ph.fields)
+	if ph.fields["chat_id"] != "-100777" || len(ph.photo) == 0 {
+		t.Fatalf("chat_id/photo missing: %v", ph.fields)
+	}
+	for _, k := range []string{"caption", "parse_mode"} {
+		if _, ok := ph.fields[k]; ok {
+			t.Fatalf("photo has %s: %v", k, ph.fields)
+		}
 	}
 
 	srv2, tx := capture(t, 200, `{"ok":true}`)
@@ -84,7 +89,7 @@ func TestSendPhotoSuccessAndRouting(t *testing.T) {
 			t.Errorf("text has %s", k)
 		}
 	}
-	if len(ph.fields) != 3 {
+	if len(ph.fields) != 1 {
 		t.Errorf("unexpected photo fields: %v", ph.fields)
 	}
 }
@@ -101,7 +106,7 @@ func TestSendPhotoErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := capture(t, tc.status, tc.body)
 			svc := &TeleBotService{botToken: "SECRET-TOKEN", client: srv.Client(), apiBase: srv.URL}
-			err := svc.SendPhoto("1", []byte("x"), "c", "Markdown")
+			err := svc.SendPhoto("1", []byte("x"))
 			if err == nil || strings.Contains(err.Error(), "SECRET-TOKEN") {
 				t.Fatalf("err=%v", err)
 			}
@@ -111,7 +116,7 @@ func TestSendPhotoErrors(t *testing.T) {
 	base := srv.URL
 	srv.Close()
 	svc := &TeleBotService{botToken: "SECRET-TOKEN", client: &http.Client{}, apiBase: base}
-	err := svc.SendPhoto("1", []byte("x"), "c", "Markdown")
+	err := svc.SendPhoto("1", []byte("x"))
 	if err == nil || strings.Contains(err.Error(), "SECRET-TOKEN") {
 		t.Fatalf("network error leaked or nil: %v", err)
 	}
@@ -120,14 +125,14 @@ func TestSendPhotoErrors(t *testing.T) {
 func TestSendPhotoRedactsTokenAndBoundsBody(t *testing.T) {
 	srv, _ := capture(t, 400, `{"ok":false,"description":"bad url /botSECRET-TOKEN/sendPhoto"}`)
 	svc := &TeleBotService{botToken: "SECRET-TOKEN", client: srv.Client(), apiBase: srv.URL}
-	err := svc.SendPhoto("1", []byte("x"), "c", "Markdown")
+	err := svc.SendPhoto("1", []byte("x"))
 	if err == nil || strings.Contains(err.Error(), "SECRET-TOKEN") || !strings.Contains(err.Error(), "[redacted]") {
 		t.Fatalf("token echoed: %v", err)
 	}
 	big := `{"ok":true,"pad":"` + strings.Repeat("a", maxPhotoResponse) + `"}`
 	srv2, _ := capture(t, 200, big)
 	svc2 := &TeleBotService{botToken: "T", client: srv2.Client(), apiBase: srv2.URL}
-	if err := svc2.SendPhoto("1", []byte("x"), "c", ""); err == nil || !strings.Contains(err.Error(), "exceeds") {
+	if err := svc2.SendPhoto("1", []byte("x")); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("want overflow error, got %v", err)
 	}
 }
