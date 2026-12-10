@@ -33,34 +33,7 @@ func mix(a, b color.RGBA, t float64) color.RGBA {
 }
 
 // canvas draws in logical points onto an opaque RGBA image.
-type canvas struct {
-	img   *image.RGBA
-	trace *[]tbox // when set, every drawn text span is recorded (tests)
-	quiet bool
-}
-
-// tbox is a drawn text span's ink box in logical points.
-type tbox struct {
-	s string
-	r rectF
-	f font.Face
-}
-
-// record stores the span's real ink box (glyph bounds, so stacked Vietnamese
-// accents and descenders count). For tabular numbers the horizontal extent is
-// the drawn cell span [x, right].
-func (c *canvas) record(s string, x, right, y float64, f font.Face, cells bool) {
-	if c.trace == nil || c.quiet {
-		return
-	}
-	b, _ := font.BoundString(f, s)
-	fl := func(v fixed.Int26_6) float64 { return float64(v) / 64 / imgScale }
-	r := rectF{x + fl(b.Min.X), y + fl(b.Min.Y), x + fl(b.Max.X), y + fl(b.Max.Y)}
-	if cells {
-		r.x0, r.x1 = x, right
-	}
-	*c.trace = append(*c.trace, tbox{s, r, f})
-}
+type canvas struct{ img *image.RGBA }
 
 func dev(v float64) float64 { return v * imgScale }
 
@@ -159,7 +132,6 @@ func (c *canvas) warnShape(cx, cy, w float64, col, hole color.RGBA) {
 
 // text draws s with its left edge at x and baseline at y (logical points).
 func (c *canvas) text(s string, x, y float64, f font.Face, col color.RGBA) {
-	c.record(s, x, 0, y, f, false)
 	d := font.Drawer{
 		Dst: c.img, Src: image.NewUniform(col), Face: f,
 		Dot: fixed.Point26_6{X: fixed.I(int(math.Round(dev(x)))), Y: fixed.I(int(math.Round(dev(y))))},
@@ -203,9 +175,6 @@ func numW(f font.Face, s string) float64 {
 func (c *canvas) numRight(s string, right, y float64, f font.Face, col color.RGBA) {
 	cell := digitCell(f)
 	x := right - numW(f, s)
-	c.record(s, x, right, y, f, true)
-	c.quiet = true
-	defer func() { c.quiet = false }()
 	for _, r := range s {
 		g := string(r)
 		if r >= '0' && r <= '9' {
@@ -214,36 +183,6 @@ func (c *canvas) numRight(s string, right, y float64, f font.Face, col color.RGB
 		} else {
 			c.text(g, x, y, f, col)
 			x += textW(f, g)
-		}
-	}
-}
-
-// bandClipped fills the band (x,y,w,h) but only inside the rounded card
-// (card edge inset 0.5, radius r), anti-aliased, so a zebra stripe follows the
-// card's corners instead of poking out of them.
-func (c *canvas) bandClipped(x, y, w, h float64, card rectF, r float64, col color.RGBA) {
-	cx0, cy0, cx1, cy1 := card.x0+0.5, card.y0+0.5, card.x1-0.5, card.y1-0.5
-	r = r - 0.5
-	if y >= cy0+r && y+h <= cy1-r {
-		c.rect(x, y, w, h, col)
-		return
-	}
-	ccx, ccy := (cx0+cx1)/2, (cy0+cy1)/2
-	hw, hh := (cx1-cx0)/2, (cy1-cy0)/2
-	px0, px1 := int(math.Floor(dev(x))), int(math.Ceil(dev(x+w)))
-	py0, py1 := int(math.Floor(dev(y))), int(math.Ceil(dev(y+h)))
-	for py := py0; py < py1; py++ {
-		for px := px0; px < px1; px++ {
-			lx, ly := (float64(px)+0.5)/imgScale, (float64(py)+0.5)/imgScale
-			covX := math.Min(float64(px+1), dev(x+w)) - math.Max(float64(px), dev(x))
-			covY := math.Min(float64(py+1), dev(y+h)) - math.Max(float64(py), dev(y))
-			if covX <= 0 || covY <= 0 {
-				continue
-			}
-			qx, qy := math.Abs(lx-ccx)-(hw-r), math.Abs(ly-ccy)-(hh-r)
-			sd := math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - r
-			a := math.Max(0, math.Min(1, 0.5-sd*imgScale))
-			c.blend(px, py, col, a*covX*covY)
 		}
 	}
 }
