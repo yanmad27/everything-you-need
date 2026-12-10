@@ -84,7 +84,7 @@ func TestLongNameShownInFull(t *testing.T) {
 	if err := loadFonts(); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, nameW := goldCols(alertMetrics, 420, 0, 0)
+	_, _, _, _, nameW := goldCols()
 	if nameW != 130 {
 		t.Fatalf("production name column width = %v, want 130", nameW)
 	}
@@ -115,21 +115,10 @@ func TestLongNameShownInFull(t *testing.T) {
 	// the card grows to fit: more lines → taller image
 	short, long := sampleReportData(26500, nil), sampleReportData(26500, nil)
 	long.Gold["Doji"] = append(append([]pricetracker.Price{}, long.Gold["Doji"]...), pricetracker.Price{Type: names[1], BuyPrice: 1, SellPrice: 1, Unit: "nghìn/chỉ", Currency: "VND"})
-	cardH := func(d imageData) float64 {
-		renderMu.Lock()
-		defer renderMu.Unlock()
-		for _, it := range buildItems(squareMetrics, 340, d) {
-			if it.source == "Doji" {
-				return it.h()
-			}
-		}
-		return 0
-	}
-	if cardH(long) < cardH(short)+50 {
+	a, _ := renderReportPNG(short)
+	b, _ := renderReportPNG(long)
+	if decodePNG(t, b).Bounds().Dy() < decodePNG(t, a).Bounds().Dy()+100 {
 		t.Fatal("long name row did not grow the card")
-	}
-	if _, err := renderReportPNG(long); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -139,7 +128,8 @@ func TestCryptoNameNeverOverlapsPrice(t *testing.T) {
 	}
 	renderMu.Lock()
 	defer renderMu.Unlock()
-	eU := 220.0 // alert price edge: 420 - 108 - 20 - 52 - 20
+	_, _, _, _, _ = goldCols()
+	eU := cryptoPriceEdge(true)
 	for _, c := range []struct {
 		typ, unit string
 		price     float64
@@ -148,7 +138,7 @@ func TestCryptoNameNeverOverlapsPrice(t *testing.T) {
 		{"Wrapped Staked Ethereum Liquid Restaking Token BNB Edition", "WSTETH", 0.000000001234},
 		{"Ethereum", "ETH", 1234567.89}, {"BNB", "BNB", 598},
 	} {
-		L := layoutCryptoRow(alertMetrics, pricetracker.Price{Type: c.typ, Unit: c.unit, BuyPrice: c.price, Currency: "USD"}, eU)
+		L := layoutCryptoRow(pricetracker.Price{Type: c.typ, Unit: c.unit, BuyPrice: c.price, Currency: "USD"}, eU)
 		if L.ticker == "" {
 			t.Errorf("%s: empty ticker", c.typ)
 		}
