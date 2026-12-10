@@ -37,6 +37,11 @@ const (
 	minCardW, maxCardW, stepCardW = 300.0, 460.0, 10.0
 	maxCols                       = 3
 	fallbackMaxW                  = 3200.0
+
+	// Telegram sendPhoto limits: width + height ≤ 10000 px, ratio ≤ 20.
+	maxSumPx, maxRatio = 10000, 20.0
+
+	fgSource = "Fear & Greed"
 )
 
 var errLayoutInvalid = errors.New("no valid image layout")
@@ -73,6 +78,7 @@ type plan struct {
 	header     block
 	footer     block
 	columns    [][]item
+	tail       *item // Fear & Greed card across the full width (k ≥ 2), last in reading order
 	colHeights []float64
 	aspectOK   bool
 	bad        bool // some card or header/footer text collides at this width
@@ -93,7 +99,30 @@ func (p plan) draw(c *canvas) {
 			}
 		}
 	}
-	p.footer.draw(c, m.margin, top+maxF(p.colHeights), p.W-2*m.margin)
+	if p.tail != nil {
+		p.tail.blocks[0].draw(c, m.margin, top+maxF(p.colHeights), p.W-2*m.margin)
+	}
+	p.footer.draw(c, m.margin, p.footerTop(), p.W-2*m.margin)
+}
+
+// footerTop is the y of the footer: below every column and the tail card.
+func (p plan) footerTop() float64 {
+	t := p.m.margin + p.header.h + maxF(p.colHeights)
+	if p.tail != nil {
+		t += p.tail.h()
+	}
+	return t
+}
+
+// pxSize is the PNG size in device pixels, margins included.
+func (p plan) pxSize() (w, h int) {
+	return int(math.Round(p.W * imgScale)), int(math.Ceil(p.H * imgScale))
+}
+
+// withinSendPhotoLimits reports whether Telegram's photo limits hold.
+func (p plan) withinSendPhotoLimits() bool {
+	w, h := p.pxSize()
+	return w+h <= maxSumPx && math.Max(float64(w)/float64(h), float64(h)/float64(w)) <= maxRatio
 }
 
 func maxF(v []float64) float64 {
@@ -116,7 +145,7 @@ func buildItems(m metrics, cw float64, d imageData) []item {
 		items = append(items, item{src, []block{cryptoBlock(m, cw, d, src, d.Crypto[src])}})
 	}
 	if d.FG != nil {
-		items = append(items, item{"Fear & Greed", []block{fearGreedBlock(m, cw, *d.FG)}})
+		items = append(items, item{fgSource, []block{fearGreedBlock(m, cw, *d.FG)}})
 	}
 	return items
 }
@@ -168,21 +197,27 @@ func splitContiguous(hs []float64, k int) []int {
 }
 
 func makePlan(d imageData, m metrics, items []item, cols int, cw float64) plan {
-	k := cols
-	if k > len(items) {
-		k = len(items)
+	// With two or more columns the Fear & Greed card is a full-width tail under
+	// them; the split covers only the gold and crypto sources.
+	body, tail := items, false
+	if n := len(items); d.FG != nil && n > 0 && items[n-1].source == fgSource && cols >= 2 && n-1 >= 2 {
+		body, tail = items[:n-1], true
 	}
-	hs := make([]float64, len(items))
+	k := cols
+	if k > len(body) {
+		k = len(body)
+	}
+	hs := make([]float64, len(body))
 	bad := false
-	for i, it := range items {
+	for i, it := range body {
 		hs[i] = it.h()
 		bad = bad || it.bad()
 	}
-	br := append(splitContiguous(hs, k), len(items))
+	br := append(splitContiguous(hs, k), len(body))
 	p := plan{m: m, cols: k, cw: cw, header: headerBlock(d), footer: footerBlock(d)}
 	prev := 0
 	for _, b := range br {
-		col := items[prev:b]
+		col := body[prev:b]
 		p.columns = append(p.columns, col)
 		h := 0.0
 		for _, it := range col {
@@ -192,9 +227,15 @@ func makePlan(d imageData, m metrics, items []item, cols int, cw float64) plan {
 		prev = b
 	}
 	p.W = 2*m.margin + float64(k)*cw + float64(k-1)*m.gap
-	p.H = m.margin + p.header.h + maxF(p.colHeights) + p.footer.h + m.margin
+	tailH := 0.0
+	if tail {
+		fg := item{fgSource, []block{fearGreedBlock(m, p.W-2*m.margin, *d.FG)}}
+		p.tail, tailH = &fg, fg.h()
+		bad = bad || fg.bad()
+	}
+	p.H = m.margin + p.header.h + maxF(p.colHeights) + tailH + p.footer.h + m.margin
 	cwTotal := p.W - 2*m.margin
-	p.bad = bad || !headerFits(d, cwTotal) || !footerFits(d, cwTotal)
+	p.bad = bad || !headerFits(d, cwTotal) || !footerFits(d, cwTotal) || !p.withinSendPhotoLimits()
 	p.aspectOK = p.W/p.H <= maxLandscape && p.H/p.W <= maxPortrait
 	return p
 }
@@ -214,7 +255,7 @@ func better(a, b plan) bool {
 }
 
 // planLayout picks the layout. The gold-watch alert keeps its single 480 pt
-// column. The report keeps the original section order and tries 1..maxCols
+// column and is not checked against these rules. The report keeps the original section order and tries 1..maxCols
 // consecutive-run columns at every card width in [minCardW, maxCardW]; the
 // break points minimise the tallest column. Widths where any card (a gold name
 // column under minNameW, a dropped coin mark, crowded crypto columns, titles
@@ -223,7 +264,9 @@ func better(a, b plan) bool {
 // one with the smallest side max(W,H); if none is near-square it degrades to
 // the smallest side. If every candidate collides it widens a single column
 // until the content fits (up to fallbackMaxW) and otherwise returns
-// errLayoutInvalid, so flagged geometry is never rendered.
+// errLayoutInvalid, so the report never renders flagged geometry or a photo
+// Telegram would reject (width+height > 10000 px, ratio > 20); the gold-watch
+// alert path is exempt: it is pinned to its fixed 480 pt layout.
 func planLayout(d imageData) (plan, error) {
 	if d.GoldHeader {
 		cw := imgW - 2*alertMetrics.margin

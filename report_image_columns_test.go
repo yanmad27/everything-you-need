@@ -84,6 +84,25 @@ func planCards(pl plan) []cardRect {
 			}
 		}
 	}
+	if pl.tail != nil {
+		y := top + maxF(pl.colHeights)
+		out = append(out, cardRect{rectF{pl.m.margin, y, pl.W - pl.m.margin, y + pl.tail.blocks[0].h - pl.m.gap}, pl.tail.source, 0})
+	}
+	return out
+}
+
+// readingOrder lists the sources in reading order: each column top to bottom,
+// then the full-width tail.
+func readingOrder(pl plan) []string {
+	var out []string
+	for _, col := range pl.columns {
+		for _, it := range col {
+			out = append(out, it.source)
+		}
+	}
+	if pl.tail != nil {
+		out = append(out, pl.tail.source)
+	}
 	return out
 }
 
@@ -113,7 +132,7 @@ func checkPlan(t *testing.T, d imageData, pl plan) []tbox {
 	}
 	cards := planCards(pl)
 	top := pl.m.margin + pl.header.h
-	footTop := top + maxF(pl.colHeights)
+	footTop := pl.footerTop()
 	_, tb := drawTraced(pl)
 	if !headerFits(d, pl.W-2*pl.m.margin) || !footerFits(d, pl.W-2*pl.m.margin) {
 		t.Errorf("header/footer text does not fit width %v", pl.W)
@@ -204,60 +223,60 @@ func TestColumnLayoutVariants(t *testing.T) {
 			}
 			for _, src := range sortedKeys(d.Gold) {
 				idx := changeIndex(d.Changes, src)
-				var wantLines, wantNums, gotLines, gotNums []string
+				var want []rowTuple
 				for _, g := range goldGroups(src, d.Gold[src]) {
 					wp, wc := goldColWidths(g, idx)
 					_, _, _, _, nameW := goldCols(m, cwc, wp, wc)
 					for i, p := range g.rows {
-						wantLines = append(wantLines, wrapName(g.names[i], face(wRegular, 14), nameW)...)
-						wantNums = append(wantNums, formatPrice(p.BuyPrice), formatPrice(p.SellPrice))
+						ch, known := idx[p.Type]
+						bc, _ := changeText(ch.BuyChange, known)
+						sc, _ := changeText(ch.SellChange, known)
+						want = append(want, rowTuple{src, nospace(wrapName(g.names[i], face(wRegular, 14), nameW)), []string{formatPrice(p.BuyPrice), formatPrice(p.SellPrice), bc, sc}})
 					}
 				}
+				var got []rowTuple
 				for _, c := range cards {
-					if c.source != src {
-						continue
-					}
-					for _, b := range tb {
-						if !inCard(c, b) {
-							continue
-						}
-						if b.f == face(wRegular, 14) {
-							gotLines = append(gotLines, b.s)
-						}
-						if b.f == face(wMedium, 14) && b.s != "N/A" {
-							gotNums = append(gotNums, b.s)
-						}
-					}
-				}
-				sort.Strings(wantNums)
-				sort.Strings(gotNums)
-				if !reflect.DeepEqual(gotLines, wantLines) {
-					t.Errorf("%s: name lines drawn %q, want %q", src, gotLines, wantLines)
-				}
-				if !reflect.DeepEqual(gotNums, wantNums) {
-					t.Errorf("%s: numbers drawn %q, want %q", src, gotNums, wantNums)
-				}
-			}
-			for _, src := range sortedKeys(d.Crypto) {
-				var want, got []string
-				for _, p := range d.Crypto[src] {
-					if showCrypto(p) {
-						tk, _ := cryptoLabel(p)
-						want = append(want, tk)
-					}
-				}
-				for _, c := range cards {
-					if c.source != src {
-						continue
-					}
-					for _, b := range tb {
-						if inCard(c, b) && b.f == face(wBold, 14) {
-							got = append(got, b.s)
-						}
+					if c.source == src {
+						got = append(got, goldTuples(src, tb, c)...)
 					}
 				}
 				if !reflect.DeepEqual(got, want) {
-					t.Errorf("%s: tickers drawn %v, want %v", src, got, want)
+					t.Errorf("%s: rows drawn\n%v\nwant\n%v", src, got, want)
+				}
+			}
+			for _, src := range sortedKeys(d.Crypto) {
+				var rows []pricetracker.Price
+				for _, p := range d.Crypto[src] {
+					if showCrypto(p) {
+						rows = append(rows, p)
+					}
+				}
+				showVND := false
+				for _, p := range rows {
+					showVND = showVND || cryptoVND(d, p) != ""
+				}
+				var want []rowTuple
+				for _, p := range rows {
+					tk, name := cryptoLabel(p)
+					chg, _ := cryptoChange(p)
+					vals := []string{formatUSD(p.BuyPrice), chg}
+					if showVND {
+						v := cryptoVND(d, p)
+						if v == "" {
+							v = "–"
+						}
+						vals = append(vals, v)
+					}
+					want = append(want, rowTuple{src + "/" + tk, nospace([]string{name}), vals})
+				}
+				var got []rowTuple
+				for _, c := range cards {
+					if c.source == src {
+						got = append(got, cryptoTuples(src, tb, c)...)
+					}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: rows drawn\n%v\nwant\n%v", src, got, want)
 				}
 			}
 
@@ -265,12 +284,19 @@ func TestColumnLayoutVariants(t *testing.T) {
 			bd, frame := img.Bounds(), 6
 			for y := bd.Min.Y; y < bd.Max.Y; y++ {
 				for x := bd.Min.X; x < bd.Max.X; x++ {
-					if (x < frame || y < frame || x >= bd.Max.X-frame || y >= bd.Max.Y-frame) && rgbaOf(img.At(x, y)) != colBG {
+					if x >= frame && x < bd.Max.X-frame && y >= frame && y < bd.Max.Y-frame {
+						x = bd.Max.X - frame - 1 // jump over the interior: only border pixels are scanned
+						continue
+					}
+					if rgbaOf(img.At(x, y)) != colBG {
 						t.Fatalf("content in the %d px edge frame at %d,%d: %v", frame, x, y, rgbaOf(img.At(x, y)))
 					}
 				}
 			}
-			t.Logf("%s: %dx%d px, %d cols, card %.0f, heights %.0f, aspectOK=%v", name, bd.Dx(), bd.Dy(), pl.cols, pl.cw, pl.colHeights, pl.aspectOK)
+			if !pl.withinSendPhotoLimits() {
+				t.Errorf("plan violates the sendPhoto limits: %dx%d", bd.Dx(), bd.Dy())
+			}
+			t.Logf("%s: %dx%d px, %d cols, card %.0f, heights %.0f, tail=%v, aspectOK=%v", name, bd.Dx(), bd.Dy(), pl.cols, pl.cw, pl.colHeights, pl.tail != nil, pl.aspectOK)
 		})
 	}
 }
@@ -290,12 +316,10 @@ func TestRenderMatchesPlan(t *testing.T) {
 
 func TestOriginalSectionOrder(t *testing.T) {
 	want := []string{"Bảo Tín Minh Châu", "Doji", pricetracker.KimKhoaSourceName, "Mi Hồng", "CoinGecko", "Fear & Greed"}
-	var got []string
 	pl := planFor(t, variantCases()["production"])
-	for _, col := range pl.columns {
-		for _, it := range col {
-			got = append(got, it.source)
-		}
+	got := readingOrder(pl)
+	if pl.tail == nil || pl.tail.source != fgSource {
+		t.Fatal("with 2+ columns Fear & Greed must be the full-width tail")
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("reading order %v, want %v", got, want)
@@ -303,12 +327,7 @@ func TestOriginalSectionOrder(t *testing.T) {
 	// every column is a consecutive run: the order never interleaves
 	for _, d := range variantCases() {
 		pl := planFor(t, d)
-		var all []string
-		for _, col := range pl.columns {
-			for _, it := range col {
-				all = append(all, it.source)
-			}
-		}
+		all := readingOrder(pl)
 		var ref []string
 		for _, s := range sortedKeys(d.Gold) {
 			ref = append(ref, s)
@@ -548,5 +567,197 @@ func TestProductionCompact(t *testing.T) {
 	}
 	if r := pl.W / pl.H; r > 1.25 || r < 0.9 {
 		t.Fatalf("production aspect %.2f", r)
+	}
+}
+
+// rowTuple is one rendered row in drawn order: its source (and ticker for
+// crypto), the full name without spaces, and the values left to right.
+type rowTuple struct {
+	key  string
+	name string
+	vals []string
+}
+
+func nospace(lines []string) string { return strings.ReplaceAll(strings.Join(lines, ""), " ", "") }
+
+func cryptoVND(d imageData, p pricetracker.Price) string {
+	x := p.BuyPrice * d.VNDRate
+	if d.VNDRate <= 0 || p.Currency != "USD" || x < 1 || math.IsInf(x, 0) || math.IsNaN(x) {
+		return ""
+	}
+	return formatPrice(math.Round(x))
+}
+
+// goldTuples parses a gold card's drawn texts (in drawing order) into rows: name
+// lines (regular 14), then Mua, Bán, % Mua, % Bán (medium 14 / 13).
+func goldTuples(src string, tb []tbox, c cardRect) []rowTuple {
+	var out []rowTuple
+	var lines, vals []string
+	flush := func() {
+		if len(lines)+len(vals) > 0 {
+			out = append(out, rowTuple{src, nospace(lines), vals})
+		}
+		lines, vals = nil, nil
+	}
+	for _, b := range tb {
+		if !b.r.inside(c.r) {
+			continue
+		}
+		switch {
+		case b.f == face(wRegular, 14):
+			if len(vals) > 0 {
+				flush()
+			}
+			lines = append(lines, b.s)
+		case (b.f == face(wMedium, 14) && b.s != "N/A") || b.f == face(wMedium, 13):
+			vals = append(vals, b.s)
+		}
+	}
+	flush()
+	return out
+}
+
+// cryptoTuples parses a crypto card: ticker (bold 14) starts a row, then the
+// full name lines (regular 12), USD, 24h and VND.
+func cryptoTuples(src string, tb []tbox, c cardRect) []rowTuple {
+	var out []rowTuple
+	var cur *rowTuple
+	var lines []string
+	flush := func() {
+		if cur != nil {
+			cur.name = nospace(lines)
+			out = append(out, *cur)
+		}
+		cur, lines = nil, nil
+	}
+	for _, b := range tb {
+		if !b.r.inside(c.r) {
+			continue
+		}
+		switch {
+		case b.f == face(wBold, 14):
+			flush()
+			cur = &rowTuple{key: src + "/" + b.s}
+		case cur != nil && b.f == face(wRegular, 12):
+			lines = append(lines, b.s)
+		case cur != nil && (b.f == face(wMedium, 14) || b.f == face(wMedium, 13)):
+			cur.vals = append(cur.vals, b.s)
+		}
+	}
+	flush()
+	return out
+}
+
+func TestSendPhotoLimits(t *testing.T) {
+	cases := []struct {
+		w, h float64 // logical pt; px are twice that
+		ok   bool
+	}{
+		{772, 664, true},
+		{2000, 3000, true},  // 4000+6000 px
+		{2000, 3100, false}, // 4000+6200 px: sum > 10000
+		{200, 2100, true},   // 400x4200 px: ratio 10.5
+		{100, 2200, false},  // 200x4400 px: ratio 22
+		{5000, 240, false},  // 10000x480 px: sum and ratio
+		{2400, 100, false},  // 4800x200 px: ratio 24
+	}
+	for _, c := range cases {
+		if got := (plan{W: c.w, H: c.h}).withinSendPhotoLimits(); got != c.ok {
+			t.Errorf("%vx%v pt: limits ok=%v, want %v", c.w, c.h, got, c.ok)
+		}
+	}
+	for name, d := range variantCases() {
+		if pl := planFor(t, d); !pl.withinSendPhotoLimits() {
+			w, h := pl.pxSize()
+			t.Errorf("%s: returned plan is %dx%d px, over the limits", name, w, h)
+		}
+	}
+}
+
+func TestGiantAtomicSourceIsRejected(t *testing.T) {
+	d := sampleReportData(0, nil)
+	d.Crypto, d.FG = map[string][]pricetracker.Price{}, nil
+	d.Gold = map[string][]pricetracker.Price{"Doji": manyGold(700)}
+	if err := loadFonts(); err != nil {
+		t.Fatal(err)
+	}
+	renderMu.Lock()
+	_, err := planLayout(d)
+	renderMu.Unlock()
+	if err != errLayoutInvalid {
+		t.Fatalf("planLayout err = %v, want errLayoutInvalid", err)
+	}
+	if out, err := renderReportPNG(d); err == nil || out != nil {
+		t.Fatalf("renderReportPNG must fail so delivery falls back to text, got %d bytes, %v", len(out), err)
+	}
+}
+
+func TestFearGreedFullWidthTail(t *testing.T) {
+	d := variantCases()["production"]
+	pl := planFor(t, d)
+	tb := checkPlan(t, d, pl)
+	if pl.cols < 2 || pl.tail == nil {
+		t.Fatalf("expected 2+ columns with an F&G tail, got %d cols tail=%v", pl.cols, pl.tail != nil)
+	}
+	for _, it := range pl.columns {
+		for _, x := range it {
+			if x.source == fgSource {
+				t.Fatal("F&G must not sit inside a column when there is a tail")
+			}
+		}
+	}
+	var card cardRect
+	for _, c := range planCards(pl) {
+		if c.source == fgSource {
+			card = c
+		}
+	}
+	if math.Abs((card.r.x1-card.r.x0)-(pl.W-2*pl.m.margin)) > 1e-6 {
+		t.Errorf("tail card is %.1f wide, canvas content is %.1f", card.r.x1-card.r.x0, pl.W-2*pl.m.margin)
+	}
+	if card.r.y0 < pl.m.margin+pl.header.h+maxF(pl.colHeights)-1e-6 {
+		t.Error("tail overlaps the columns")
+	}
+	renderMu.Lock()
+	g := fgGeom(*d.FG, pl.W-2*pl.m.margin-2*pl.m.pad)
+	renderMu.Unlock()
+	if !g.wide || g.gw > 380 || g.gx0 < g.en.x1+12 {
+		t.Errorf("tail gauge not placed beside the text: %+v", g)
+	}
+	lo, hi := math.Min(pl.colHeights[0], pl.colHeights[1]), math.Max(pl.colHeights[0], pl.colHeights[1])
+	if lo/hi < 0.9 {
+		t.Errorf("columns still unbalanced after moving F&G to the tail: %v", pl.colHeights)
+	}
+	seen := 0
+	for _, b := range tb {
+		if b.s == "Tham lam" || b.s == "Sợ hãi" {
+			seen++
+		}
+	}
+	if seen != 2 {
+		t.Errorf("gauge end labels drawn %d times", seen)
+	}
+	// k = 1 keeps F&G in the column
+	if cr := planFor(t, variantCases()["crypto"]); cr.cols != 1 || cr.tail != nil {
+		t.Errorf("single-column plans keep F&G in the column: cols=%d tail=%v", cr.cols, cr.tail != nil)
+	}
+}
+
+func TestLongCryptoNameWrapsInsteadOfWidening(t *testing.T) {
+	d := variantCases()["worst"]
+	pl := planFor(t, d)
+	w, _ := pl.pxSize()
+	if w > 1544 || pl.cw > maxCardW {
+		t.Fatalf("pathological crypto row widened the canvas to %d px (card %v)", w, pl.cw)
+	}
+	tb := checkPlan(t, d, pl)
+	lines := 0
+	for _, b := range tb {
+		if b.f == face(wRegular, 12) && strings.Contains("Wrapped Staked Ethereum Liquid Restaking Token BNB Edition", b.s) && len(b.s) > 4 {
+			lines++
+		}
+	}
+	if lines < 2 {
+		t.Errorf("long name should wrap under its ticker, drawn on %d line(s)", lines)
 	}
 }

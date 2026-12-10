@@ -504,6 +504,8 @@ const (
 
 type rectF struct{ x0, y0, x1, y1 float64 }
 
+func (a rectF) inflateX(d float64) rectF { return rectF{a.x0 - d, a.y0, a.x1 + d, a.y1} }
+
 func (a rectF) inflate(d float64) rectF { return rectF{a.x0 - d, a.y0 - d, a.x1 + d, a.y1 + d} }
 
 func (a rectF) intersects(b rectF) bool {
@@ -621,7 +623,7 @@ func cryptoBlock(m metrics, cw float64, d imageData, source string, prices []pri
 	for _, L := range layouts {
 		bad = bad || L.off == 0 || L.priceBox.x0 < 0 || L.tickerBox.x1+minNameGap > L.priceBox.x0
 		for _, nb := range L.nameBoxes {
-			bad = bad || nb.intersects(L.priceBox.inflate(minNameGap)) || nb.x1 > eU
+			bad = bad || nb.intersects(L.priceBox.inflateX(minNameGap)) || nb.x1 > eU
 		}
 	}
 	blk := cardBlock(m, len(rows), contentH, func(c *canvas, x, y, w float64) {
@@ -677,8 +679,11 @@ func cryptoBlock(m metrics, cw float64, d imageData, source string, prices []pri
 type fgBoxes struct {
 	label, vn, en, delta rectF
 	pill                 rectF // zero when the reading is not extreme
+	gauge, gaugeLbl      rectF // gauge incl. marker, and its end labels
 	hasEn, hasPill       bool
+	wide                 bool // full-width tail: gauge sits right of the text
 	tx, pillW            float64
+	gx0, gw, gy, lblDy   float64
 	vnText, enText       string
 }
 
@@ -686,17 +691,21 @@ type fgBoxes struct {
 // fgBadgeGap is the measured clearance (pt, ≥ 12 px) between the badge and any text.
 const fgBadgeGap = 6.0
 
+// fgWideMin is the content width from which the full-width tail puts the gauge
+// beside the text instead of beneath it.
+const fgWideMin = 520.0
+
 func (g fgBoxes) collides(w float64) bool {
 	rs := []rectF{g.label, g.vn, g.delta}
 	if g.hasEn {
 		rs = append(rs, g.en)
 	}
 	for _, r := range rs {
-		if r.x1 > w || (g.hasPill && r.intersects(g.pill.inflate(fgBadgeGap))) {
+		if r.x1 > w || (g.hasPill && r.intersects(g.pill.inflate(fgBadgeGap))) || r.intersects(g.gauge.inflate(fgBadgeGap)) || r.intersects(g.gaugeLbl.inflate(fgBadgeGap)) {
 			return true
 		}
 	}
-	return false
+	return g.hasPill && g.pill.intersects(g.gauge.inflate(fgBadgeGap))
 }
 
 func fgGeom(f pricetracker.FearGreed, w float64) fgBoxes {
@@ -725,12 +734,25 @@ func fgGeom(f pricetracker.FearGreed, w float64) fgBoxes {
 		g.pillW = textW(face(wBold, 11), "CỰC ĐOAN") + 34
 		g.pill = rectF{w - g.pillW, -3, w, 17}
 	}
+	tr := math.Max(math.Max(g.vn.x1, g.en.x1), math.Max(g.delta.x1, g.label.x1))
+	if w >= fgWideMin && w-tr-40 >= 260 {
+		g.wide, g.gw, g.gy, g.lblDy = true, math.Min(380, w-tr-40), 34, 26
+		g.gx0 = w - g.gw
+	} else {
+		g.gw, g.gy, g.lblDy = w, 74, 32
+	}
+	g.gauge = rectF{g.gx0 - 9, g.gy - 5, g.gx0 + g.gw + 9, g.gy + 13}
+	g.gaugeLbl = rectF{g.gx0, g.gy + g.lblDy - 9, g.gx0 + g.gw, g.gy + g.lblDy + 3}
 	return g
 }
 
+// contentH is the card's content height: the text ink ends 3 pt under the end
+// labels, and the bottom padding equals the top padding.
+func (g fgBoxes) contentH(m metrics) float64 { return g.gy + g.lblDy + 3 + m.pad - m.padBottom }
+
 func fearGreedBlock(m metrics, cw float64, f pricetracker.FearGreed) block {
 	extreme := f.Extreme()
-	contentH := 109.0 + m.pad - m.padBottom // bottom padding equals the top padding (text ink ends at y+109)
+	contentH := fgGeom(f, cw-2*m.pad).contentH(m)
 	blk := cardBlock(m, 0, contentH, func(c *canvas, x, y, w float64) {
 		ac := colFear
 		if f.Value >= 75 {
@@ -779,10 +801,10 @@ func fearGreedBlock(m metrics, cw float64, f pricetracker.FearGreed) block {
 			c.warnShape(cx+12, y+7, 11, ac, mix(colCard, ac, 0.22))
 			c.text(label, cx+22, y+11.5, cf, ac)
 		}
-		gy := y + 52 + 22
+		gy, gx0, gw := y+g.gy, x+g.gx0, g.gw
 		zone := func(from, to float64, col color.RGBA, left, right bool) {
 			r := 4.0
-			x0, x1 := x+w*from/100, x+w*to/100
+			x0, x1 := gx0+gw*from/100, gx0+gw*to/100
 			c.roundRect(x0, gy, x1-x0, 8, r, col)
 			if !left {
 				c.rect(x0, gy, r, 8, col)
@@ -794,7 +816,7 @@ func fearGreedBlock(m metrics, cw float64, f pricetracker.FearGreed) block {
 		zone(0, 25, mix(colCard, colFear, 0.5), true, false)
 		zone(25, 75, colLine, false, false)
 		zone(75, 100, mix(colCard, colGreed, 0.5), false, true)
-		mx := x + w*float64(clampInt(f.Value, 0, 100))/100
+		mx := gx0 + gw*float64(clampInt(f.Value, 0, 100))/100
 		mc := colText
 		if extreme {
 			mc = ac
@@ -802,8 +824,8 @@ func fearGreedBlock(m metrics, cw float64, f pricetracker.FearGreed) block {
 		c.roundRect(mx-9, gy-5, 18, 18, 9, colCard)
 		c.roundRect(mx-7, gy-3, 14, 14, 7, mc)
 		lf := face(wRegular, 11)
-		c.text("Sợ hãi", x, gy+32, lf, colMuted)
-		c.textRight("Tham lam", x+w, gy+32, lf, colMuted)
+		c.text("Sợ hãi", gx0, gy+g.lblDy, lf, colMuted)
+		c.textRight("Tham lam", gx0+gw, gy+g.lblDy, lf, colMuted)
 	})
 	blk.bad = fgGeom(f, cw-2*m.pad).collides(cw - 2*m.pad)
 	return blk

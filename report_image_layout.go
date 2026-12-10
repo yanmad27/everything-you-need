@@ -46,13 +46,20 @@ type tbox struct {
 	f font.Face
 }
 
-func (c *canvas) record(s string, x, right, y float64, f font.Face) {
+// record stores the span's real ink box (glyph bounds, so stacked Vietnamese
+// accents and descenders count). For tabular numbers the horizontal extent is
+// the drawn cell span [x, right].
+func (c *canvas) record(s string, x, right, y float64, f font.Face, cells bool) {
 	if c.trace == nil || c.quiet {
 		return
 	}
-	m := f.Metrics()
+	b, _ := font.BoundString(f, s)
 	fl := func(v fixed.Int26_6) float64 { return float64(v) / 64 / imgScale }
-	*c.trace = append(*c.trace, tbox{s, rectF{x, y - fl(m.CapHeight), right, y + fl(m.Descent)/2}, f})
+	r := rectF{x + fl(b.Min.X), y + fl(b.Min.Y), x + fl(b.Max.X), y + fl(b.Max.Y)}
+	if cells {
+		r.x0, r.x1 = x, right
+	}
+	*c.trace = append(*c.trace, tbox{s, r, f})
 }
 
 func dev(v float64) float64 { return v * imgScale }
@@ -152,7 +159,7 @@ func (c *canvas) warnShape(cx, cy, w float64, col, hole color.RGBA) {
 
 // text draws s with its left edge at x and baseline at y (logical points).
 func (c *canvas) text(s string, x, y float64, f font.Face, col color.RGBA) {
-	c.record(s, x, x+textW(f, s), y, f)
+	c.record(s, x, 0, y, f, false)
 	d := font.Drawer{
 		Dst: c.img, Src: image.NewUniform(col), Face: f,
 		Dot: fixed.Point26_6{X: fixed.I(int(math.Round(dev(x)))), Y: fixed.I(int(math.Round(dev(y))))},
@@ -196,7 +203,7 @@ func numW(f font.Face, s string) float64 {
 func (c *canvas) numRight(s string, right, y float64, f font.Face, col color.RGBA) {
 	cell := digitCell(f)
 	x := right - numW(f, s)
-	c.record(s, x, right, y, f)
+	c.record(s, x, right, y, f, true)
 	c.quiet = true
 	defer func() { c.quiet = false }()
 	for _, r := range s {
