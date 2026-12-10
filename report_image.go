@@ -101,7 +101,11 @@ type imageData struct {
 	VNDRate                 float64
 	FG                      *pricetracker.FearGreed
 	GoldOnlyChanged         bool
+	HideFooter              bool
 }
+
+// renderMu serialises renders: cached font faces are not concurrency-safe.
+var renderMu sync.Mutex
 
 var errNoImageData = errors.New("no price data for image")
 
@@ -122,7 +126,7 @@ func newReportImageData(allPrices map[string][]pricetracker.Price, changes map[s
 }
 
 func newGoldWatchImageData(kept map[string][]pricetracker.Price, changes map[string][]pricetracker.PriceChange, now time.Time) imageData {
-	return imageData{Title: "Gold Price Change", Subtitle: "Biến động > 1% · gold watch 5 phút", Footer: "Gold watch (5m)", Now: now,
+	return imageData{Title: "Gold Price Change", Subtitle: "Biến động > 1% · gold watch 5 phút", Footer: "Gold watch (5m)", HideFooter: true, Now: now,
 		Gold: kept, Crypto: map[string][]pricetracker.Price{}, Changes: changes, GoldOnlyChanged: true}
 }
 
@@ -135,6 +139,8 @@ func renderReportPNG(d imageData) (out []byte, err error) {
 	if len(d.Gold)+len(d.Crypto) == 0 {
 		return nil, errNoImageData
 	}
+	renderMu.Lock()
+	defer renderMu.Unlock()
 	if err := loadFonts(); err != nil {
 		return nil, err
 	}
@@ -148,7 +154,9 @@ func renderReportPNG(d imageData) (out []byte, err error) {
 	if d.FG != nil {
 		blocks = append(blocks, fearGreedBlock(*d.FG))
 	}
-	blocks = append(blocks, footerBlock(d))
+	if !d.HideFooter {
+		blocks = append(blocks, footerBlock(d))
+	}
 
 	total := float64(imgMargin)
 	for _, b := range blocks {
@@ -164,7 +172,7 @@ func renderReportPNG(d imageData) (out []byte, err error) {
 		y += b.h
 	}
 	var buf bytes.Buffer
-	if err := (&png.Encoder{CompressionLevel: png.BestCompression}).Encode(&buf, img); err != nil {
+	if err := (&png.Encoder{CompressionLevel: png.DefaultCompression}).Encode(&buf, img); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -181,15 +189,15 @@ func headerBlock(d imageData) block {
 }
 
 func footerBlock(d imageData) block {
-	return block{h: 30, draw: func(c *canvas, x, y, w float64) {
+	return block{h: 26, draw: func(c *canvas, x, y, w float64) {
 		f := face(wRegular, 12)
-		c.text(d.Footer, x+(w-textW(f, d.Footer))/2, y+20, f, colMuted)
+		c.text(d.Footer, x+(w-textW(f, d.Footer))/2, y+17, f, colMuted)
 	}}
 }
 
 // cardBlock wraps content rows in a rounded card.
 func cardBlock(contentH float64, content func(c *canvas, x, y, w float64)) block {
-	h := contentH + 2*cardPad
+	h := contentH + cardPad + 8
 	return block{h: h + cardGap, draw: func(c *canvas, x, y, w float64) {
 		c.roundRect(x, y, w, h, cardR, colLine)
 		c.roundRect(x+0.5, y+0.5, w-1, h-1, cardR-0.5, colCard)
@@ -204,12 +212,17 @@ func titleRow(c *canvas, x, y, w float64, title, aside string) {
 	}
 }
 
+const maxNameLines = 4
+
 const titleH = 32.0
 const headH = 22.0
 
 func colHeads(c *canvas, y float64, heads []string, rights []float64) {
 	for i, h := range heads {
-		c.textRight(h, rights[i], y+15, face(wMedium, 11.5), colMuted)
+		lines := strings.Split(h, "\n")
+		for li, l := range lines {
+			c.textRight(l, rights[i], y+15+float64(li)*13, face(wMedium, 11.5), colMuted)
+		}
 	}
 }
 
@@ -328,10 +341,13 @@ func goldGroups(source string, prices []pricetracker.Price) []goldGroup {
 }
 
 func naBlock(source string) block {
-	return cardBlock(titleH+10, func(c *canvas, x, y, w float64) {
-		titleRow(c, x, y, w, cleanName(source), "")
-		c.text("N/A", x, y+titleH+8, face(wMedium, 14), colMuted)
-	})
+	h := 44.0
+	return block{h: h + cardGap, draw: func(c *canvas, x, y, w float64) {
+		c.roundRect(x, y, w, h, cardR, colLine)
+		c.roundRect(x+0.5, y+0.5, w-1, h-1, cardR-0.5, colCard)
+		c.text(cleanName(source), x+cardPad, y+28, face(wBold, 16), colText)
+		c.textRight("N/A", x+w-cardPad, y+28, face(wMedium, 14), colMuted)
+	}}
 }
 
 func zebra(c *canvas, x, y, w, h float64, i int) {
@@ -364,7 +380,7 @@ func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block
 		rows := make([]row, len(g.rows))
 		contentH := titleH + headH + 4
 		for i := range g.rows {
-			lines := wrapName(g.names[i], nameF, nameW, 2)
+			lines := wrapName(g.names[i], nameF, nameW, maxNameLines)
 			rows[i] = row{lines, 2*rowPadY + float64(len(lines))*lineH}
 			contentH += rows[i].h
 		}
@@ -402,11 +418,22 @@ func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block
 	return out
 }
 
-func usdText(v float64) string {
-	if v >= 1000 {
-		return "$" + formatPrice(v)
+// cryptoLabel is the primary ticker and the muted full name ("" when it equals the ticker).
+func cryptoLabel(p pricetracker.Price) (ticker, name string) {
+	ticker, name = cryptoTicker(p), imgDisplayName(p.Type)
+	if strings.EqualFold(ticker, name) {
+		name = ""
 	}
-	return "$" + strconv.FormatFloat(v, 'f', 2, 64)
+	return strings.ToUpper(ticker), name
+}
+
+const changeColHead = "24h"
+
+func cryptoChange(p pricetracker.Price) (string, color.RGBA) {
+	if p.Change24h == nil || math.IsNaN(*p.Change24h) || math.IsInf(*p.Change24h, 0) {
+		return "–", colMuted
+	}
+	return changeText(*p.Change24h, true)
 }
 
 func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block {
@@ -430,12 +457,10 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 	for _, p := range rows {
 		showVND = showVND || vndText(p) != ""
 	}
-	idx := changeIndex(d.Changes, source)
 	contentW := float64(imgW - 2*imgMargin - 2*cardPad)
-	const gap = 14.0
-	vndW, chgW := 108.0, 62.0
-	var eV, eC, eU float64
-	heads := []string{"USD", "Thay đổi"}
+	const gap, chgW, vndW, usdW = 20.0, 52.0, 108.0, 106.0
+	heads := []string{"Giá", changeColHead}
+	var eV, eC float64
 	if showVND {
 		eV = contentW
 		eC = eV - vndW - gap
@@ -443,7 +468,8 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 	} else {
 		eC = contentW
 	}
-	eU = eC - chgW - gap
+	eU := eC - chgW - gap
+	nameW := eU - usdW - 10
 	contentH := titleH + headH + 4 + float64(len(rows))*(2*rowPadY+lineH)
 	if showVND {
 		contentH += 26
@@ -464,14 +490,18 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 		for i, p := range rows {
 			zebra(c, x, y, w, rh, i)
 			base := y + rowPadY + 14
-			name := imgDisplayName(p.Type)
-			c.text(name, x, base, face(wRegular, 14), colText)
-			if t := cryptoTicker(p); !strings.EqualFold(t, name) {
-				c.text(t, x+textW(face(wRegular, 14), name)+7, base, face(wMedium, 11.5), colMuted)
+			tk, name := cryptoLabel(p)
+			bf := face(wBold, 14)
+			c.text(tk, x, base, bf, colText)
+			if name != "" {
+				nf := face(wRegular, 12)
+				avail := nameW - textW(bf, tk) - 8
+				if l := wrapName(name, nf, avail, 1); len(l) > 0 {
+					c.text(l[0], x+textW(bf, tk)+8, base, nf, colMuted)
+				}
 			}
-			c.numRight(usdText(p.BuyPrice), x+eU, base, num, colText)
-			ch, known := idx[p.Type]
-			s, col := changeText(ch.BuyChange, known)
+			c.numRight(formatUSD(p.BuyPrice), x+eU, base, num, colText)
+			s, col := cryptoChange(p)
 			c.numRight(s, x+eC, base, face(wMedium, 13), col)
 			if showVND {
 				if v := vndText(p); v != "" {
@@ -492,9 +522,13 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 	extreme := f.Extreme()
 	contentH := 52.0 + 22 + 8 + 24
 	return cardBlock(contentH, func(c *canvas, x, y, w float64) {
+		ac := colFear
+		if f.Value >= 75 {
+			ac = colGreed
+		}
 		badge, badgeTxt := colLine, colText
 		if extreme {
-			badge, badgeTxt = colAccent, colOnAcent
+			badge, badgeTxt = ac, colOnAcent
 		}
 		c.roundRect(x, y, 52, 52, 26, badge)
 		vf := face(wBold, 22)
@@ -502,18 +536,15 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 		c.text(vs, x+(52-textW(vf, vs))/2, y+34, vf, badgeTxt)
 		tx := x + 66
 		c.text("Fear & Greed Index", tx, y+14, face(wMedium, 12), colMuted)
-		vn, en := pricetracker.UnknownLabel, ""
+		vn := pricetracker.UnknownLabel
 		if f.Classification != "" && f.ClassificationVN() != "" {
-			vn, en = f.ClassificationVN(), f.Classification
+			vn = f.ClassificationVN()
 		}
 		lc := colText
 		if extreme {
-			lc = colAccent
+			lc = ac
 		}
 		c.text(vn, tx, y+33, face(wBold, 17), lc)
-		if en != "" {
-			c.text(en, tx+textW(face(wBold, 17), vn)+8, y+33, face(wRegular, 12), colMuted)
-		}
 		if f.HasPrev {
 			dy := y + 52
 			sf := face(wRegular, 12)
@@ -533,9 +564,9 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 			label := "CỰC ĐOAN"
 			cw := textW(cf, label) + 34
 			cx := x + w - cw
-			c.roundRect(cx, y+2, cw, 22, 11, mix(colCard, colAccent, 0.22))
-			c.warnShape(cx+12, y+13, 11, colAccent, mix(colCard, colAccent, 0.22))
-			c.text(label, cx+22, y+17.5, cf, colAccent)
+			c.roundRect(cx, y+2, cw, 22, 11, mix(colCard, ac, 0.22))
+			c.warnShape(cx+12, y+13, 11, ac, mix(colCard, ac, 0.22))
+			c.text(label, cx+22, y+17.5, cf, ac)
 		}
 		gy := y + 52 + 22
 		zone := func(from, to float64, col color.RGBA, left, right bool) {
@@ -549,14 +580,13 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 				c.rect(x1-r, gy, r, 8, col)
 			}
 		}
-		dim := mix(colCard, colAccent, 0.45)
-		zone(0, 25, dim, true, false)
+		zone(0, 25, mix(colCard, colFear, 0.5), true, false)
 		zone(25, 75, colLine, false, false)
-		zone(75, 100, dim, false, true)
+		zone(75, 100, mix(colCard, colGreed, 0.5), false, true)
 		mx := x + w*float64(clampInt(f.Value, 0, 100))/100
 		mc := colText
 		if extreme {
-			mc = colAccent
+			mc = ac
 		}
 		c.roundRect(mx-9, gy-5, 18, 18, 9, colCard)
 		c.roundRect(mx-7, gy-3, 14, 14, 7, mc)

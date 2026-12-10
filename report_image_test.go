@@ -24,7 +24,29 @@ func imgFG(v int, class string) *pricetracker.FearGreed {
 
 func sampleReportData(vnd float64, fg *pricetracker.FearGreed) imageData {
 	p, c := productionFixture()
+	withChange24h(p)
 	return newReportImageData(p, c, fg, vnd, imgTestNow)
+}
+
+// withChange24h gives BTC and ETH a 24h change and leaves BNB without one.
+func withChange24h(p map[string][]pricetracker.Price) {
+	v := map[string]float64{"Bitcoin": 2.1, "Ethereum": -1.3}
+	for i := range p["CoinGecko"] {
+		if x, ok := v[p["CoinGecko"][i].Type]; ok {
+			x := x
+			p["CoinGecko"][i].Change24h = &x
+		}
+	}
+}
+
+func sampleLongData() imageData {
+	p, c := productionFixture()
+	withChange24h(p)
+	long := "VÀNG MIẾNG SJC 999.9 LOẠI ĐẶC BIỆT PHÁT LỘC TÀI LỘC (HÀNG ĐẶT TRƯỚC)"
+	p["Doji"] = append(p["Doji"], pricetracker.Price{Type: long, BuyPrice: 13010, SellPrice: 13510, Unit: "nghìn/chỉ", Currency: "VND"})
+	meme := 12.5
+	p["CoinGecko"] = append(p["CoinGecko"], pricetracker.Price{Type: "Pepe BNB", BuyPrice: 0.00001234, SellPrice: 0.00001234, Unit: "PEPE", Currency: "USD", Change24h: &meme})
+	return newReportImageData(p, c, imgFG(26, "Fear"), 26500, imgTestNow)
 }
 
 func sampleAlertData() imageData {
@@ -58,6 +80,7 @@ func TestWriteSamples(t *testing.T) {
 		"report-no-vnd.png":    sampleReportData(0, imgFG(55, "Greed")),
 		"report-greed.png":     sampleReportData(26500, imgFG(82, "Extreme Greed")),
 		"gold-watch-alert.png": sampleAlertData(),
+		"report-long-name.png": sampleLongData(),
 	} {
 		b, err := renderReportPNG(d)
 		if err != nil {
@@ -102,11 +125,12 @@ func countNear(img image.Image, want color.RGBA, tol int) int {
 // Golden hashes pin the exact bytes at 2×. Regenerate deliberately when the
 // design changes: go test -run TestImageGolden -v prints the new values.
 var goldenHashes = map[string]string{
-	"report-vnd":    "48bd1d26415d25361958ffa56a1290cbd6af0a45631f4d447a51a8f11c365728",
-	"report-no-vnd": "6854a61f4779c6dd8e697ff11f060665a34773756d4086875413b91bc74205a1",
-	"report-greed":  "def0191f0ddd10cdfdc50fdeb4f66cf6287d2bc25ff593b012580e4f6ac8e638",
-	"report-na-fg":  "c9e231cf2dd41f5fa7dade8461756e22a410c42a1a5bd92ea0c563e216aa89dc",
-	"alert":         "aceb3820141979de0a6a87027605e884fe95c0be82de7525f489dd7c17f11b25",
+	"report-vnd":    "f143051c2e48e6893459de37b4e3e9088561c4714afb6aa249233900968a772c",
+	"report-no-vnd": "7c77ebbaaccb090b46438dde2fb698801cbe0b8ab28de71e79c13612be0623ee",
+	"report-greed":  "2df6fc0df1f715e7fa1d541408ed8fd9947fc400fa305f8a68385a11189a4b51",
+	"report-na-fg":  "a14c35b4c8bb4ce22d39f444eaf9dc49e498e3fdb6be6cb4a7f9431db8b387f4",
+	"report-long":   "3dd819613ebd487259fac55b9cc4f2340de5074d4e5044800da966db299fb0f6",
+	"alert":         "2ea49f6cd772343cd1fac20728002604ac7ed61591db8a1fccef5abc859ade60",
 }
 
 func goldenCases() map[string]imageData {
@@ -117,6 +141,7 @@ func goldenCases() map[string]imageData {
 		"report-greed":  sampleReportData(26500, imgFG(82, "Extreme Greed")),
 		"report-na-fg":  noFG,
 		"alert":         sampleAlertData(),
+		"report-long":   sampleLongData(),
 	}
 }
 
@@ -152,21 +177,26 @@ func TestImageGolden(t *testing.T) {
 }
 
 func TestImageExtremeBadge(t *testing.T) {
-	count := func(fg *pricetracker.FearGreed) int {
+	count := func(fg *pricetracker.FearGreed, col color.RGBA) int {
 		b, err := renderReportPNG(sampleReportData(26500, fg))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return countNear(decodePNG(t, b), colAccent, 6)
+		return countNear(decodePNG(t, b), col, 6)
 	}
-	mid := count(imgFG(55, "Greed"))
-	for _, fg := range []*pricetracker.FearGreed{imgFG(20, "Extreme Fear"), imgFG(25, "Extreme Fear"), imgFG(75, "Extreme Greed"), imgFG(82, "Extreme Greed")} {
-		if c := count(fg); c < mid+2000 {
-			t.Errorf("F&G %d: accent pixels %d not clearly above neutral %d", fg.Value, c, mid)
+	midF, midG := count(imgFG(55, "Greed"), colFear), count(imgFG(55, "Greed"), colGreed)
+	for _, fg := range []*pricetracker.FearGreed{imgFG(20, "Extreme Fear"), imgFG(25, "Extreme Fear")} {
+		if c := count(fg, colFear); c < midF+2000 {
+			t.Errorf("F&G %d: fear pixels %d vs neutral %d", fg.Value, c, midF)
 		}
 	}
-	if c := count(imgFG(26, "Fear")); c > mid+500 {
-		t.Errorf("F&G 26 should not be highlighted: %d vs %d", c, mid)
+	for _, fg := range []*pricetracker.FearGreed{imgFG(75, "Extreme Greed"), imgFG(82, "Extreme Greed")} {
+		if c := count(fg, colGreed); c < midG+2000 {
+			t.Errorf("F&G %d: greed pixels %d vs neutral %d", fg.Value, c, midG)
+		}
+	}
+	if c := count(imgFG(26, "Fear"), colFear); c > midF+500 {
+		t.Errorf("F&G 26 must not be highlighted: %d vs %d", c, midF)
 	}
 }
 

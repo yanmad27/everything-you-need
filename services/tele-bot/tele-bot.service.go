@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/submodule-org/submodule.go/v2"
@@ -93,6 +94,17 @@ func (t *TeleBotService) base() string {
 	return t.apiBase
 }
 
+// maxPhotoResponse bounds the sendPhoto response body read.
+const maxPhotoResponse = 1 << 20
+
+// redact removes the bot token from text that may echo the request URL.
+func (t *TeleBotService) redact(s string) string {
+	if t.botToken == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, t.botToken, "[redacted]")
+}
+
 // SendPhoto uploads png as a multipart photo to chatID (the same chat_id the
 // text sends use; no thread fields). Errors never include the bot token.
 func (t *TeleBotService) SendPhoto(chatID string, png []byte, caption, parseMode string) error {
@@ -129,19 +141,22 @@ func (t *TeleBotService) SendPhoto(chatID string, png []byte, caption, parseMode
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return fmt.Errorf("sendPhoto: request failed: %w", err)
+		return fmt.Errorf("sendPhoto: request failed: %s", t.redact(err.Error()))
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPhotoResponse+1))
 	if err != nil {
-		return fmt.Errorf("sendPhoto: read response: %w", err)
+		return fmt.Errorf("sendPhoto: read response: %s", t.redact(err.Error()))
+	}
+	if len(raw) > maxPhotoResponse {
+		return fmt.Errorf("sendPhoto: HTTP %d: response exceeds %d bytes", resp.StatusCode, maxPhotoResponse)
 	}
 	var tr TelegramResponse
 	if json.Unmarshal(raw, &tr) != nil {
 		return fmt.Errorf("sendPhoto: HTTP %d, unparsable response", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK || !tr.Ok {
-		return fmt.Errorf("sendPhoto: HTTP %d: %s", resp.StatusCode, tr.Description)
+		return fmt.Errorf("sendPhoto: HTTP %d: %s", resp.StatusCode, t.redact(tr.Description))
 	}
 	return nil
 }

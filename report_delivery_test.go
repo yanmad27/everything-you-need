@@ -84,7 +84,7 @@ func TestReportCaption(t *testing.T) {
 	d := sampleReportData(26500, imgFG(20, "Extreme Fear"))
 	c := reportCaption(d)
 	t.Logf("report caption:\n%s", c)
-	for _, want := range []string{"Price Update", "07:00 27/11/2026", "Doji SJC: mua 12.950 · bán 13.450", "BTC $60.809", "tỷ ₫", "⚠️ F&G: 20 — Extreme Fear", "Automated update"} {
+	for _, want := range []string{"Price Update", "07:00 27/11/2026", "Doji SJC: mua 12.950 · bán 13.450", "BTC $60,809", "tỷ ₫ · 24h +2.1%", "⚠️ F&G: 20 — Extreme Fear", "Automated update"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("missing %q", want)
 		}

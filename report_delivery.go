@@ -58,9 +58,12 @@ func reportCaption(d imageData) string {
 	for _, src := range sortedKeys(d.Crypto) {
 		for _, p := range d.Crypto[src] {
 			if strings.EqualFold(p.Type, "Bitcoin") {
-				l := fmt.Sprintf("₿ BTC %s", usdText(p.BuyPrice))
+				l := fmt.Sprintf("₿ BTC %s", formatUSD(p.BuyPrice))
 				if v := pricetracker.FormatVNDCompact(p.BuyPrice, d.VNDRate); v != "" && d.VNDRate > 0 {
 					l += " " + v
+				}
+				if t, _ := cryptoChange(p); t != "–" {
+					l += " · 24h " + t
 				}
 				lines = append(lines, l)
 			}

@@ -315,3 +315,5 @@ The 07:00 report and the gold-watch alert are sent as a PNG (`sendPhoto`, same `
 - Renderer: pure Go (`report_image*.go`, `golang.org/x/image`), 480 pt × 2 = 960 px wide, Be Vietnam Pro (SIL OFL 1.1, `assets/fonts/`) embedded with `go:embed`; digits are drawn in fixed cells (tabular). Same rows, `goldRowWanted` filter, order and N/A as the text report, but full names and buy/sell % columns.
 - Output is byte-deterministic; golden hashes live in `report_image_test.go`. Regenerate samples with `SAMPLE_OUT=docs/images go test -run TestWriteSamples .`.
 - Samples: `docs/images/report-vnd.png`, `report-no-vnd.png`, `report-greed.png`, `gold-watch-alert.png`.
+
+Crypto rows show the CoinGecko 24h change (`include_24hr_change=true`, `Price.Change24h`, nil → "–"). Renders are serialised by a mutex; PNG uses default compression (~110 ms).

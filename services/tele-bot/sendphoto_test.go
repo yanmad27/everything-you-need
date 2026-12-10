@@ -116,3 +116,18 @@ func TestSendPhotoErrors(t *testing.T) {
 		t.Fatalf("network error leaked or nil: %v", err)
 	}
 }
+
+func TestSendPhotoRedactsTokenAndBoundsBody(t *testing.T) {
+	srv, _ := capture(t, 400, `{"ok":false,"description":"bad url /botSECRET-TOKEN/sendPhoto"}`)
+	svc := &TeleBotService{botToken: "SECRET-TOKEN", client: srv.Client(), apiBase: srv.URL}
+	err := svc.SendPhoto("1", []byte("x"), "c", "Markdown")
+	if err == nil || strings.Contains(err.Error(), "SECRET-TOKEN") || !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("token echoed: %v", err)
+	}
+	big := `{"ok":true,"pad":"` + strings.Repeat("a", maxPhotoResponse) + `"}`
+	srv2, _ := capture(t, 200, big)
+	svc2 := &TeleBotService{botToken: "T", client: srv2.Client(), apiBase: srv2.URL}
+	if err := svc2.SendPhoto("1", []byte("x"), "c", ""); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("want overflow error, got %v", err)
+	}
+}
