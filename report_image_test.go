@@ -39,6 +39,17 @@ func withChange24h(p map[string][]pricetracker.Price) {
 	}
 }
 
+func sampleCryptoWorstData() imageData {
+	p, c := productionFixture()
+	withChange24h(p)
+	x := -7.25
+	p["CoinGecko"] = append(p["CoinGecko"], pricetracker.Price{Type: "Wrapped Staked Ethereum Liquid Restaking Token BNB Edition", BuyPrice: 0.000000001234, SellPrice: 0.000000001234, Unit: "WSTETH", Currency: "USD", Change24h: &x})
+	delete(p, "Doji")
+	delete(p, "Mi Hồng")
+	delete(p, pricetracker.KimKhoaSourceName)
+	return newReportImageData(p, c, imgFG(81, "Extreme Greed"), 26500, imgTestNow)
+}
+
 func sampleLongData() imageData {
 	p, c := productionFixture()
 	withChange24h(p)
@@ -76,11 +87,12 @@ func TestWriteSamples(t *testing.T) {
 		t.Skip("set SAMPLE_OUT to write sample PNGs")
 	}
 	for name, d := range map[string]imageData{
-		"report-vnd.png":       sampleReportData(26500, imgFG(20, "Extreme Fear")),
-		"report-no-vnd.png":    sampleReportData(0, imgFG(55, "Greed")),
-		"report-greed.png":     sampleReportData(26500, imgFG(82, "Extreme Greed")),
-		"gold-watch-alert.png": sampleAlertData(),
-		"report-long-name.png": sampleLongData(),
+		"report-vnd.png":          sampleReportData(26500, imgFG(20, "Extreme Fear")),
+		"report-no-vnd.png":       sampleReportData(0, imgFG(55, "Greed")),
+		"report-greed.png":        sampleReportData(26500, imgFG(82, "Extreme Greed")),
+		"gold-watch-alert.png":    sampleAlertData(),
+		"report-long-name.png":    sampleLongData(),
+		"report-crypto-worst.png": sampleCryptoWorstData(),
 	} {
 		b, err := renderReportPNG(d)
 		if err != nil {
@@ -125,23 +137,25 @@ func countNear(img image.Image, want color.RGBA, tol int) int {
 // Golden hashes pin the exact bytes at 2×. Regenerate deliberately when the
 // design changes: go test -run TestImageGolden -v prints the new values.
 var goldenHashes = map[string]string{
-	"report-vnd":    "f143051c2e48e6893459de37b4e3e9088561c4714afb6aa249233900968a772c",
-	"report-no-vnd": "7c77ebbaaccb090b46438dde2fb698801cbe0b8ab28de71e79c13612be0623ee",
-	"report-greed":  "2df6fc0df1f715e7fa1d541408ed8fd9947fc400fa305f8a68385a11189a4b51",
-	"report-na-fg":  "a14c35b4c8bb4ce22d39f444eaf9dc49e498e3fdb6be6cb4a7f9431db8b387f4",
-	"report-long":   "3dd819613ebd487259fac55b9cc4f2340de5074d4e5044800da966db299fb0f6",
-	"alert":         "2ea49f6cd772343cd1fac20728002604ac7ed61591db8a1fccef5abc859ade60",
+	"report-vnd":          "30a8aef1a2b99d17419c984745ad9159ba4765244e60437d7c1e9b4ed4d10119",
+	"report-no-vnd":       "cdece8fe4e557000837eeff195fc3f5405f42c6cac6860a912b7087145bd1807",
+	"report-greed":        "50fbbf269460994a2e9a794aec5bced001f875845c86cacd00282859bfe77906",
+	"report-na-fg":        "fb26d723f158c4746fcd956071c0a4d6f3400b34feedac22faff5d46b0dd5407",
+	"report-crypto-worst": "7b8b4863f5130d1b6483ec65cb23689e8cb12195176c27c5b141f8a46b5c09e5",
+	"report-long":         "68df9dc0d1c491c013dbcc72fc3d04b66ead6047fb77a3a6b6fe06ad01e90f76",
+	"alert":               "2ea49f6cd772343cd1fac20728002604ac7ed61591db8a1fccef5abc859ade60",
 }
 
 func goldenCases() map[string]imageData {
 	noFG := sampleReportData(26500, nil)
 	return map[string]imageData{
-		"report-vnd":    sampleReportData(26500, imgFG(20, "Extreme Fear")),
-		"report-no-vnd": sampleReportData(0, imgFG(55, "Greed")),
-		"report-greed":  sampleReportData(26500, imgFG(82, "Extreme Greed")),
-		"report-na-fg":  noFG,
-		"alert":         sampleAlertData(),
-		"report-long":   sampleLongData(),
+		"report-vnd":          sampleReportData(26500, imgFG(20, "Extreme Fear")),
+		"report-no-vnd":       sampleReportData(0, imgFG(55, "Greed")),
+		"report-greed":        sampleReportData(26500, imgFG(82, "Extreme Greed")),
+		"report-na-fg":        noFG,
+		"alert":               sampleAlertData(),
+		"report-long":         sampleLongData(),
+		"report-crypto-worst": sampleCryptoWorstData(),
 	}
 }
 

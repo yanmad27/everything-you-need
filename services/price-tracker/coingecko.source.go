@@ -23,14 +23,14 @@ type CoinGeckoPrice struct {
 	USD24hChange *float64 `json:"usd_24h_change"`
 }
 
-// withChange24h adds include_24hr_change=true to the request unless the configured URL already sets it.
+// withChange24h adds include_24hr_change=true to the request only when the key is absent (even an empty value is kept as configured).
 func withChange24h(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return raw
 	}
 	q := u.Query()
-	if q.Get("include_24hr_change") != "" {
+	if q.Has("include_24hr_change") {
 		return raw
 	}
 	q.Set("include_24hr_change", "true")

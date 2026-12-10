@@ -49,8 +49,17 @@ func TestCoinGecko24hChange(t *testing.T) {
 
 func f64(v float64) *float64 { return &v }
 
-func TestWithChange24hKeepsExplicitValue(t *testing.T) {
-	if got := withChange24h("http://x/p?ids=a&include_24hr_change=false"); got != "http://x/p?ids=a&include_24hr_change=false" {
+func TestWithChange24hOnlyWhenKeyAbsent(t *testing.T) {
+	for _, keep := range []string{
+		"http://x/p?ids=a&include_24hr_change=false",
+		"http://x/p?ids=a&include_24hr_change=",
+		"http://x/p?ids=a&include_24hr_change",
+	} {
+		if got := withChange24h(keep); got != keep {
+			t.Errorf("%q rewritten to %q", keep, got)
+		}
+	}
+	if got := withChange24h("http://x/p?ids=a"); !strings.Contains(got, "include_24hr_change=true") || !strings.Contains(got, "ids=a") {
 		t.Fatal(got)
 	}
 }

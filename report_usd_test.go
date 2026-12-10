@@ -84,13 +84,79 @@ func TestLongNameShownInFull(t *testing.T) {
 	if err := loadFonts(); err != nil {
 		t.Fatal(err)
 	}
-	raw := "VÀNG MIẾNG SJC 999.9 LOẠI ĐẶC BIỆT PHÁT LỘC TÀI LỘC (HÀNG ĐẶT TRƯỚC)"
-	name := imgDisplayName(raw)
+	_, _, _, _, nameW := goldCols()
+	if nameW != 130 {
+		t.Fatalf("production name column width = %v, want 130", nameW)
+	}
+	names := []string{
+		"VÀNG MIẾNG SJC 999.9 LOẠI ĐẶC BIỆT PHÁT LỘC TÀI LỘC (HÀNG ĐẶT TRƯỚC)",
+		"VÀNG MIẾNG SJC 999.9 LOẠI ĐẶC BIỆT PHÁT LỘC TÀI LỘC HÀNG ĐẶT TRƯỚC GIAO NGAY TẠI QUẦY HÀ NỘI VÀ TP HỒ CHÍ MINH KHÔNG QUA TRUNG GIAN " + strings.Repeat("Z", 40),
+	}
+	for _, raw := range names {
+		name := imgDisplayName(raw)
+		renderMu.Lock()
+		lines := wrapName(name, face(wRegular, 14), nameW)
+		for _, l := range lines {
+			if w := textW(face(wRegular, 14), l); w > nameW+0.01 {
+				t.Errorf("line %q is %.1f wide > %.1f", l, w, nameW)
+			}
+		}
+		renderMu.Unlock()
+		got := strings.Join(lines, "")
+		if strings.ReplaceAll(got, " ", "") != strings.ReplaceAll(name, " ", "") || strings.Contains(got, "…") {
+			t.Fatalf("name truncated: %q vs %q", got, name)
+		}
+		for _, word := range strings.Fields(name) {
+			if !strings.Contains(strings.Join(lines, " "), word) && len([]rune(word)) < 12 {
+				t.Errorf("word %q missing", word)
+			}
+		}
+	}
+	// the card grows to fit: more lines → taller image
+	short, long := sampleReportData(26500, nil), sampleReportData(26500, nil)
+	long.Gold["Doji"] = append(append([]pricetracker.Price{}, long.Gold["Doji"]...), pricetracker.Price{Type: names[1], BuyPrice: 1, SellPrice: 1, Unit: "nghìn/chỉ", Currency: "VND"})
+	a, _ := renderReportPNG(short)
+	b, _ := renderReportPNG(long)
+	if decodePNG(t, b).Bounds().Dy() < decodePNG(t, a).Bounds().Dy()+100 {
+		t.Fatal("long name row did not grow the card")
+	}
+}
+
+func TestCryptoNameNeverOverlapsPrice(t *testing.T) {
+	if err := loadFonts(); err != nil {
+		t.Fatal(err)
+	}
 	renderMu.Lock()
-	lines := wrapName(name, face(wRegular, 14), 140, maxNameLines)
-	renderMu.Unlock()
-	if got := strings.Join(lines, " "); got != name || strings.Contains(got, "…") || len(lines) > 4 {
-		t.Fatalf("name not shown in full: %q (lines=%d) want %q", got, len(lines), name)
+	defer renderMu.Unlock()
+	_, _, _, _, _ = goldCols()
+	eU := cryptoPriceEdge(true)
+	for _, c := range []struct {
+		typ, unit string
+		price     float64
+	}{
+		{"Bitcoin", "BTC", 60809}, {"Pepe BNB", "PEPE", 0.00001234},
+		{"Wrapped Staked Ethereum Liquid Restaking Token BNB Edition", "WSTETH", 0.000000001234},
+		{"Ethereum", "ETH", 1234567.89}, {"BNB", "BNB", 598},
+	} {
+		L := layoutCryptoRow(pricetracker.Price{Type: c.typ, Unit: c.unit, BuyPrice: c.price, Currency: "USD"}, eU)
+		if L.ticker == "" {
+			t.Errorf("%s: empty ticker", c.typ)
+		}
+		if tw := textW(face(wBold, 14), L.ticker); tw >= L.priceBox.x0 {
+			t.Errorf("%s: ticker overlaps price", c.typ)
+		}
+		for _, nb := range L.nameBoxes {
+			if nb.intersects(L.priceBox) {
+				t.Errorf("%s: name box %+v overlaps price box %+v", c.typ, nb, L.priceBox)
+			}
+			if nb.x1 > eU {
+				t.Errorf("%s: name box ends past the price column", c.typ)
+			}
+		}
+		joined := strings.Join(L.name, " ")
+		if want := imgDisplayName(c.typ); strings.ToUpper(c.unit) != strings.ToUpper(want) && strings.ReplaceAll(joined, " ", "") != strings.ReplaceAll(want, " ", "") {
+			t.Errorf("%s: name truncated: %q", c.typ, joined)
+		}
 	}
 }
 

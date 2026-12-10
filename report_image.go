@@ -212,8 +212,6 @@ func titleRow(c *canvas, x, y, w float64, title, aside string) {
 	}
 }
 
-const maxNameLines = 4
-
 const titleH = 32.0
 const headH = 22.0
 
@@ -259,34 +257,39 @@ func imgDisplayName(raw string) string {
 	return strings.Join(words, " ")
 }
 
-func wrapName(s string, f font.Face, w float64, maxLines int) []string {
+// wrapName wraps s to width w at spaces; a word wider than w is split between
+// characters. Nothing is ever dropped or truncated.
+func wrapName(s string, f font.Face, w float64) []string {
 	var lines []string
 	cur := ""
+	flush := func() {
+		if cur != "" {
+			lines = append(lines, cur)
+			cur = ""
+		}
+	}
 	for _, word := range strings.Fields(s) {
 		next := word
 		if cur != "" {
 			next = cur + " " + word
 		}
-		if textW(f, next) <= w || cur == "" {
+		if textW(f, next) <= w {
 			cur = next
 			continue
 		}
-		lines = append(lines, cur)
-		cur = word
-	}
-	if cur != "" {
-		lines = append(lines, cur)
-	}
-	if len(lines) > maxLines {
-		lines = append(lines[:maxLines-1], strings.Join(lines[maxLines-1:], " "))
-	}
-	for i, l := range lines {
-		for textW(f, l) > w && len([]rune(l)) > 1 {
-			r := []rune(l)
-			l = strings.TrimSpace(string(r[:len(r)-2])) + "…"
+		flush()
+		if textW(f, word) <= w {
+			cur = word
+			continue
 		}
-		lines[i] = l
+		for _, r := range word {
+			if cur != "" && textW(f, cur+string(r)) > w {
+				flush()
+			}
+			cur += string(r)
+		}
 	}
+	flush()
 	return lines
 }
 
@@ -310,6 +313,19 @@ type goldGroup struct {
 	unit  string
 	rows  []pricetracker.Price
 	names []string
+}
+
+const goldColW, goldGap = 60.0, 10.0
+
+// goldCols are the right edges of the Bán %, Mua %, Bán, Mua columns and the
+// name column width, relative to the card content's left edge.
+func goldCols() (eDS, eDB, eS, eB, nameW float64) {
+	eDS = float64(imgW - 2*imgMargin - 2*cardPad)
+	eDB = eDS - goldColW - goldGap
+	eS = eDB - goldColW - goldGap
+	eB = eS - goldColW - goldGap
+	nameW = eB - goldColW - 2*goldGap
+	return
 }
 
 func goldGroups(source string, prices []pricetracker.Price) []goldGroup {
@@ -370,17 +386,12 @@ func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block
 			lines []string
 			h     float64
 		}
-		const colW, gap = 60.0, 10.0
-		contentW := float64(imgW - 2*imgMargin - 2*cardPad)
-		eDS := contentW
-		eDB := eDS - colW - gap
-		eS := eDB - colW - gap
-		eB := eS - colW - gap
-		nameW := eB - colW - 2*gap
+		const colW, gap = goldColW, goldGap
+		eDS, eDB, eS, eB, nameW := goldCols()
 		rows := make([]row, len(g.rows))
 		contentH := titleH + headH + 4
 		for i := range g.rows {
-			lines := wrapName(g.names[i], nameF, nameW, maxNameLines)
+			lines := wrapName(g.names[i], nameF, nameW)
 			rows[i] = row{lines, 2*rowPadY + float64(len(lines))*lineH}
 			contentH += rows[i].h
 		}
@@ -427,6 +438,63 @@ func cryptoLabel(p pricetracker.Price) (ticker, name string) {
 	return strings.ToUpper(ticker), name
 }
 
+const (
+	nameLine1 = 16.0 // second-line name baseline offset below the ticker baseline
+	nameLineH = 15.0
+)
+
+const cryptoGap, cryptoChgW, cryptoVNDW = 20.0, 52.0, 108.0
+
+type rectF struct{ x0, y0, x1, y1 float64 }
+
+func (a rectF) intersects(b rectF) bool {
+	return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
+// cryptoRow is one crypto row's geometry relative to the row's top-left; the
+// price's right edge is eU.
+type cryptoRow struct {
+	ticker    string
+	name      []string
+	inline    bool // full name on the ticker's line, else wrapped beneath it
+	h, base   float64
+	nameBoxes []rectF
+	priceBox  rectF
+}
+
+func layoutCryptoRow(p pricetracker.Price, eU float64) cryptoRow {
+	tk, name := cryptoLabel(p)
+	bf, nf, num := face(wBold, 14), face(wRegular, 12), face(wMedium, 14)
+	r := cryptoRow{ticker: tk, base: rowPadY + 14, h: 2*rowPadY + lineH}
+	pw := numW(num, formatUSD(p.BuyPrice))
+	r.priceBox = rectF{eU - pw, r.base - 13, eU, r.base + 4}
+	if name == "" {
+		return r
+	}
+	tw := textW(bf, tk) + 8
+	if nw := textW(nf, name); tw+nw <= eU-pw-10 {
+		r.inline, r.name = true, []string{name}
+		r.nameBoxes = []rectF{{tw, r.base - 11, tw + nw, r.base + 3}}
+		return r
+	}
+	r.name = wrapName(name, nf, eU-20)
+	for k, l := range r.name {
+		b := r.base + nameLine1 + float64(k)*nameLineH
+		r.nameBoxes = append(r.nameBoxes, rectF{0, b - 11, textW(nf, l), b + 3})
+	}
+	r.h += float64(len(r.name))*nameLineH + 2
+	return r
+}
+
+// cryptoPriceEdge is the price column's right edge (card-content coordinates).
+func cryptoPriceEdge(showVND bool) float64 {
+	e := float64(imgW - 2*imgMargin - 2*cardPad)
+	if showVND {
+		e -= cryptoVNDW + cryptoGap
+	}
+	return e - cryptoChgW - cryptoGap
+}
+
 const changeColHead = "24h"
 
 func cryptoChange(p pricetracker.Price) (string, color.RGBA) {
@@ -458,8 +526,8 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 		showVND = showVND || vndText(p) != ""
 	}
 	contentW := float64(imgW - 2*imgMargin - 2*cardPad)
-	const gap, chgW, vndW, usdW = 20.0, 52.0, 108.0, 106.0
-	heads := []string{"Giá", changeColHead}
+	const gap, chgW, vndW = cryptoGap, cryptoChgW, cryptoVNDW
+	heads := []string{"Giá USD", changeColHead}
 	var eV, eC float64
 	if showVND {
 		eV = contentW
@@ -469,14 +537,18 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 		eC = contentW
 	}
 	eU := eC - chgW - gap
-	nameW := eU - usdW - 10
-	contentH := titleH + headH + 4 + float64(len(rows))*(2*rowPadY+lineH)
+	layouts := make([]cryptoRow, len(rows))
+	contentH := titleH + headH + 4
+	for i, p := range rows {
+		layouts[i] = layoutCryptoRow(p, eU)
+		contentH += layouts[i].h
+	}
 	if showVND {
 		contentH += 26
 	}
 	num := face(wMedium, 14)
 	return cardBlock(contentH, func(c *canvas, x, y, w float64) {
-		titleRow(c, x, y, w, cleanName(source), "USD")
+		titleRow(c, x, y, w, cleanName(source), "")
 		y += titleH
 		rights := []float64{x + eU, x + eC}
 		if showVND {
@@ -486,18 +558,17 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 		y += headH
 		c.rect(x, y+1, w, 1, colLine)
 		y += 4
-		rh := 2*rowPadY + lineH
 		for i, p := range rows {
-			zebra(c, x, y, w, rh, i)
-			base := y + rowPadY + 14
-			tk, name := cryptoLabel(p)
-			bf := face(wBold, 14)
-			c.text(tk, x, base, bf, colText)
-			if name != "" {
-				nf := face(wRegular, 12)
-				avail := nameW - textW(bf, tk) - 8
-				if l := wrapName(name, nf, avail, 1); len(l) > 0 {
-					c.text(l[0], x+textW(bf, tk)+8, base, nf, colMuted)
+			L := layouts[i]
+			zebra(c, x, y, w, L.h, i)
+			base := y + L.base
+			c.text(L.ticker, x, base, face(wBold, 14), colText)
+			nf := face(wRegular, 12)
+			for k, line := range L.name {
+				if L.inline {
+					c.text(line, x+L.nameBoxes[k].x0, base, nf, colMuted)
+				} else {
+					c.text(line, x, base+nameLine1+float64(k)*nameLineH, nf, colMuted)
 				}
 			}
 			c.numRight(formatUSD(p.BuyPrice), x+eU, base, num, colText)
@@ -510,7 +581,7 @@ func cryptoBlock(d imageData, source string, prices []pricetracker.Price) block 
 					c.numRight("–", x+eV, base, num, colMuted)
 				}
 			}
-			y += rh
+			y += L.h
 		}
 		if showVND {
 			c.text("₫ theo "+pricetracker.VNDLabel, x, y+19, face(wRegular, 11.5), colMuted)
@@ -536,15 +607,18 @@ func fearGreedBlock(f pricetracker.FearGreed) block {
 		c.text(vs, x+(52-textW(vf, vs))/2, y+34, vf, badgeTxt)
 		tx := x + 66
 		c.text("Fear & Greed Index", tx, y+14, face(wMedium, 12), colMuted)
-		vn := pricetracker.UnknownLabel
+		vn, en := pricetracker.UnknownLabel, ""
 		if f.Classification != "" && f.ClassificationVN() != "" {
-			vn = f.ClassificationVN()
+			vn, en = f.ClassificationVN(), f.Classification
 		}
 		lc := colText
 		if extreme {
 			lc = ac
 		}
 		c.text(vn, tx, y+33, face(wBold, 17), lc)
+		if en != "" {
+			c.text(en, tx+textW(face(wBold, 17), vn)+8, y+33, face(wRegular, 12), colMuted)
+		}
 		if f.HasPrev {
 			dy := y + 52
 			sf := face(wRegular, 12)
