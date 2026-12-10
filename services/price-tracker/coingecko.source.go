@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -17,7 +19,23 @@ type CoinGeckoSource struct {
 type CoinGeckoResponse map[string]CoinGeckoPrice
 
 type CoinGeckoPrice struct {
-	USD float64 `json:"usd"`
+	USD          float64  `json:"usd"`
+	USD24hChange *float64 `json:"usd_24h_change"`
+}
+
+// withChange24h adds include_24hr_change=true to the request only when the key is absent (even an empty value is kept as configured).
+func withChange24h(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	if q.Has("include_24hr_change") {
+		return raw
+	}
+	q.Set("include_24hr_change", "true")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func NewCoinGeckoSource(apiUrl string) *CoinGeckoSource {
@@ -32,7 +50,7 @@ func (c *CoinGeckoSource) GetSourceName() string {
 }
 
 func (c *CoinGeckoSource) GetPrices() ([]Price, error) {
-	resp, err := c.client.Get(c.apiUrl)
+	resp, err := c.client.Get(withChange24h(c.apiUrl))
 	if err != nil {
 		return []Price{}, fmt.Errorf("failed to fetch from CoinGecko API: %w", err)
 	}
@@ -87,9 +105,17 @@ func (c *CoinGeckoSource) GetPrices() ([]Price, error) {
 				Currency:  "USD",
 				Source:    "coingecko",
 				Timestamp: timestamp,
+				Change24h: finiteOrNil(priceData.USD24hChange),
 			})
 		}
 	}
 
 	return prices, nil
+}
+
+func finiteOrNil(v *float64) *float64 {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) {
+		return nil
+	}
+	return v
 }

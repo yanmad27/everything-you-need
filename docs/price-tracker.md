@@ -308,3 +308,12 @@ The service logs:
 - **Circuit Breaker**: Fault tolerance for failing sources
 - **Metrics Collection**: Prometheus metrics
 - **WebSocket Support**: Real-time price streaming
+## PNG report and gold-watch image
+
+The 07:00 report and the gold-watch alert are sent as a PNG (`sendPhoto`, same `telegram.channel_id` as the text) with a short legacy-Markdown caption. If rendering or `sendPhoto` fails, the unchanged text message is sent instead, so nothing is dropped.
+
+- Renderer: pure Go (`report_image*.go`, `golang.org/x/image`), 480 pt × 2 = 960 px wide, Be Vietnam Pro (SIL OFL 1.1, `assets/fonts/`) embedded with `go:embed`; digits are drawn in fixed cells (tabular). Same rows, `goldRowWanted` filter, order and N/A as the text report, but full names and buy/sell % columns.
+- Output is byte-deterministic; golden hashes live in `report_image_test.go`. Regenerate samples with `SAMPLE_OUT=docs/images go test -run TestWriteSamples .`.
+- Samples: `docs/images/report-vnd.png`, `report-no-vnd.png`, `report-greed.png`, `gold-watch-alert.png`.
+
+Crypto rows show the CoinGecko 24h change (`include_24hr_change=true`, `Price.Change24h`, nil → "–"). Renders are serialised by a mutex; PNG uses default compression (~110 ms).

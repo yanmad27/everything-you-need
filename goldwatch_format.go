@@ -14,17 +14,7 @@ import (
 // (goldRowWanted), rendered with the report's monospace tables. The bool is
 // false (caller stays silent) when no kept row moved.
 func generateGoldWatchNotification(changes map[string][]pricetracker.PriceChange) (string, bool) {
-	kept := make(map[string][]pricetracker.Price)
-	for source, sourceChanges := range changes {
-		for _, c := range sourceChanges {
-			if math.Abs(c.BuyChange) <= goldWatchChangeThreshold && math.Abs(c.SellChange) <= goldWatchChangeThreshold {
-				continue
-			}
-			if goldRowWanted(c.Price.Type) {
-				kept[source] = append(kept[source], c.Price)
-			}
-		}
-	}
+	kept := goldWatchKept(changes)
 	if len(kept) == 0 {
 		return "", false
 	}
@@ -44,4 +34,21 @@ func generateGoldWatchNotification(changes map[string][]pricetracker.PriceChange
 	message += guardWidth(strings.TrimRight(sb.String(), "\n")) + "\n\n"
 	message += "🤖 _Gold watch (5m)_"
 	return message, true
+}
+
+// goldWatchKept is the rows that moved past goldWatchChangeThreshold and pass
+// the report's gold filter, shared by the text alert and the image.
+func goldWatchKept(changes map[string][]pricetracker.PriceChange) map[string][]pricetracker.Price {
+	kept := make(map[string][]pricetracker.Price)
+	for source, sourceChanges := range changes {
+		for _, c := range sourceChanges {
+			if math.Abs(c.BuyChange) <= goldWatchChangeThreshold && math.Abs(c.SellChange) <= goldWatchChangeThreshold {
+				continue
+			}
+			if goldRowWanted(c.Price.Type) {
+				kept[source] = append(kept[source], c.Price)
+			}
+		}
+	}
+	return kept
 }

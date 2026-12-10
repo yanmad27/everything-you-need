@@ -11,6 +11,8 @@ type Price struct {
 	Currency  string    `json:"currency"`   // Currency code (e.g., "VND", "USD")
 	Source    string    `json:"source"`     // Source identifier (e.g., "doji", "binance")
 	Timestamp time.Time `json:"timestamp"`  // When the price was fetched (UTC)
+	// Change24h is the 24-hour change in percent when the source provides it (CoinGecko); nil when absent.
+	Change24h *float64 `json:"change_24h,omitempty"`
 }
 
 // PriceSource defines the contract for all price data sources
