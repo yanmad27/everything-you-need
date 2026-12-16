@@ -224,10 +224,9 @@ func (t *turn) fetchTarget(pre preState, raw string, allow []string) (string, er
 	if pre.private {
 		return "", blockedReason("private_seen", refuse)
 	}
-	if isRateSource(u) {
-		// Named bank-rate page: fixed URL, query dropped, no model-chosen path.
-		u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
-		return u.String(), nil
+	if c := rateSource(u); c != "" {
+		// Named bank-rate page: return the canonical URL, never the model's input.
+		return c, nil
 	}
 	root := &url.URL{Scheme: "https", Host: u.Host, Path: "/"}
 	known := modelURLOK(root, allow) && knownPath(u) // allowlisted host + fixed well-known page

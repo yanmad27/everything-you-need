@@ -93,7 +93,7 @@ func TestFetchAllowlistExcludesAlternativeMe(t *testing.T) {
 			t.Fatalf("defaultFetchAllow widened: %v", defaultFetchAllow)
 		}
 	}
-	if len(defaultFetchAllow) != 15 {
+	if len(defaultFetchAllow) != 12 {
 		t.Fatalf("defaultFetchAllow changed: %v", defaultFetchAllow)
 	}
 }

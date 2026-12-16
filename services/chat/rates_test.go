@@ -1,8 +1,12 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log"
+	"os"
 	"strings"
 	"testing"
 )
@@ -10,60 +14,95 @@ import (
 type failSearch struct{}
 
 func (failSearch) Search(context.Context, string, int) ([]WebHit, error) {
-	return nil, errors.New("serper status 403: secret-body")
+	return nil, errors.New("serper status 500: secret-body")
 }
 func (failSearch) SearchNews(context.Context, string, int) ([]WebHit, error) {
-	return nil, errors.New("serper status 403: secret-body")
+	return nil, errors.New("serper status 500: secret-body")
 }
 
-func TestRateDomainsAllowlist(t *testing.T) {
-	want := map[string]bool{"webgia.com": true, "24hmoney.vn": true, "simplize.vn": true}
-	for _, d := range defaultFetchAllow {
-		delete(want, d)
-		if strings.HasPrefix(d, ".") || strings.Contains(d, "*") || !strings.Contains(d, ".") {
-			t.Fatalf("not a named domain: %q", d)
-		}
-	}
-	if len(want) != 0 {
-		t.Fatalf("missing rate domains: %v", want)
-	}
-	for _, d := range []string{"google.com", "vpbank.com.vn", "www.agribank.com.vn", "vietcombank.com.vn"} {
+func TestRateDomainsNotAllowlisted(t *testing.T) {
+	for _, d := range []string{"webgia.com", "24hmoney.vn", "simplize.vn", "google.com", "vpbank.com.vn"} {
 		for _, a := range defaultFetchAllow {
 			if d == a {
-				t.Fatalf("%s must stay off the allowlist", d)
+				t.Fatalf("%s must not be in defaultFetchAllow", d)
 			}
+		}
+	}
+	for _, u := range []string{"https://x.webgia.com/foo", "https://simplize.vn/other", "https://webgia.com/lai-suat/abbank/", "https://www.google.com/search?q=lai+suat"} {
+		if _, err := (&turn{}).fetchTarget(preState{}, u, defaultFetchAllow); err == nil {
+			t.Errorf("%s must be refused on an untainted turn", u)
+		}
+	}
+	for _, u := range rateSourceURLs {
+		if got, err := (&turn{}).fetchTarget(preState{}, u, defaultFetchAllow); err != nil || got != u {
+			t.Errorf("%s: %q %v", u, got, err)
 		}
 	}
 }
 
 func TestRateSourceFetchTarget(t *testing.T) {
-	ok := []string{"https://webgia.com/lai-suat/", "webgia.com/lai-suat", "https://24hmoney.vn/lai-suat-gui-ngan-hang?x=secret", "https://simplize.vn/lai-suat-ngan-hang"}
-	always := []string{"https://www.google.com/search?q=lai+suat", "https://www.vpbank.com.vn/", "https://www.agribank.com.vn/lai-suat", "https://evil.test/lai-suat/"}
-	taintedOnly := []string{"https://webgia.com/lai-suat/abbank/", "https://webgia.com/other"}
+	canon := map[string]string{ // input -> exact URL that must be fetched
+		"https://webgia.com/lai-suat/":                        "https://webgia.com/lai-suat/",
+		"webgia.com/lai-suat":                                 "https://webgia.com/lai-suat/",
+		"http://webgia.com/lai-suat/":                         "https://webgia.com/lai-suat/",
+		"https://webgia.com:443/lai-suat/":                    "https://webgia.com/lai-suat/",
+		"https://webgia.com:80/lai-suat/":                     "https://webgia.com/lai-suat/",
+		"https://WEBGIA.com/lai-suat/":                        "https://webgia.com/lai-suat/",
+		"https://webgia.com/lai-suat/?k=secret#f":             "https://webgia.com/lai-suat/",
+		"https://24hmoney.vn/lai-suat-gui-ngan-hang?x=secret": "https://24hmoney.vn/lai-suat-gui-ngan-hang",
+		"https://24hmoney.vn/lai-suat-gui-ngan-hang/":         "https://24hmoney.vn/lai-suat-gui-ngan-hang",
+		"https://simplize.vn/lai-suat-ngan-hang":              "https://simplize.vn/lai-suat-ngan-hang",
+	}
+	refused := []string{"https://webgia.com/lai-suat//", "https://webgia.com/lai-suat//////", "https://webgia.com:8443/lai-suat/",
+		"https://www.google.com/search?q=lai+suat", "https://www.vpbank.com.vn/", "https://evil.test/lai-suat/",
+		"https://webgia.com/lai-suat/abbank/", "https://simplize.vn/"}
 	for _, override := range [][]string{defaultFetchAllow, {"github.com"}} {
 		for _, pre := range []preState{{}, {tainted: true}} {
-			for _, u := range ok {
-				got, err := (&turn{}).fetchTarget(pre, u, override)
-				if err != nil || strings.Contains(got, "?") {
-					t.Errorf("%s pre=%+v allow=%v: %q %v", u, pre, override, got, err)
+			for in, want := range canon {
+				got, err := (&turn{}).fetchTarget(pre, in, override)
+				if err != nil || got != want {
+					t.Errorf("%s pre=%+v: got %q err %v, want %q", in, pre, got, err, want)
 				}
 			}
-			for _, u := range always {
-				if _, err := (&turn{}).fetchTarget(pre, u, override); err == nil {
-					t.Errorf("%s pre=%+v: must be refused", u, pre)
+			for _, u := range refused {
+				if got, err := (&turn{}).fetchTarget(pre, u, override); err == nil {
+					t.Errorf("%s pre=%+v: must be refused, got %q", u, pre, got)
 				}
 			}
 		}
-		// after web_search tainted the turn, other paths on a rate domain stay refused
-		for _, u := range taintedOnly {
-			if _, err := (&turn{}).fetchTarget(preState{tainted: true}, u, override); err == nil {
-				t.Errorf("%s tainted: must be refused", u)
+		// private data in the turn: refused even for the canonical pages
+		for _, u := range rateSourceURLs {
+			if _, err := (&turn{}).fetchTarget(preState{private: true}, u, override); reasonOf(err) != "private_seen" {
+				t.Errorf("private %s override=%v: %v", u, override, err)
 			}
 		}
 	}
-	// private data in the turn: the rate pages are refused too
-	if _, err := (&turn{}).fetchTarget(preState{private: true}, "https://webgia.com/lai-suat/", defaultFetchAllow); reasonOf(err) != "private_seen" {
-		t.Errorf("private: %v", err)
+}
+
+type ctxSearch struct{ err error }
+
+func (c ctxSearch) Search(context.Context, string, int) ([]WebHit, error)     { return nil, c.err }
+func (c ctxSearch) SearchNews(context.Context, string, int) ([]WebHit, error) { return nil, c.err }
+
+func TestSearchTimeoutGetsNoRateHint(t *testing.T) {
+	for _, e := range []error{context.DeadlineExceeded, context.Canceled, errTimeout, fmt.Errorf("serper request: %w", context.DeadlineExceeded)} {
+		r := newRig(t, func(tl *Tools) { tl.Search = ctxSearch{e} },
+			toolStep(call("1", "web_search", `{"query":"x"}`)), textStep("ok"))
+		r.ask("tìm")
+		if got := r.toolResult(1); strings.Contains(got, "webgia.com") {
+			t.Errorf("%v got the rate hint: %q", e, got)
+		}
+	}
+}
+
+func TestSearchFailureKeepsLogReason(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	r := newRig(t, func(tl *Tools) { tl.Search = failSearch{} }, toolStep(call("1", "web_search", `{"query":"x"}`)), textStep("ok"))
+	r.ask("tìm")
+	if !strings.Contains(buf.String(), "reason=serper_status_500") {
+		t.Errorf("log reason lost:\n%s", buf.String())
 	}
 }
 
