@@ -49,6 +49,36 @@ var (
 	kimKhoaAmountRe = regexp.MustCompile(`^\d{1,3}(,\d{3})?$`)
 )
 
+// kimKhoaSnippetBytes caps the response excerpt put into an error message.
+const kimKhoaSnippetBytes = 200
+
+// kimKhoaSnippet returns a short single-line excerpt of an upstream body for
+// error messages: whitespace runs collapse to one space, control and invalid
+// bytes are dropped, and the result is at most kimKhoaSnippetBytes bytes cut
+// on a rune boundary (with "..." when truncated).
+func kimKhoaSnippet(b []byte) string {
+	var sb strings.Builder
+	space := false
+	for _, r := range string(b) {
+		switch {
+		case r == utf8.RuneError || (unicode.IsControl(r) && !unicode.IsSpace(r)):
+			continue
+		case unicode.IsSpace(r):
+			space = sb.Len() > 0
+			continue
+		}
+		if space {
+			sb.WriteByte(' ')
+			space = false
+		}
+		if sb.Len()+utf8.RuneLen(r) > kimKhoaSnippetBytes {
+			return sb.String() + "..."
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
 type KimKhoaSource struct {
 	url    string
 	client *http.Client
@@ -85,7 +115,8 @@ func (k *KimKhoaSource) GetPrices() ([]Price, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Kim Khoa Legend returned status code: %d", resp.StatusCode)
+		head, _ := io.ReadAll(io.LimitReader(resp.Body, 4*kimKhoaSnippetBytes))
+		return nil, fmt.Errorf("Kim Khoa Legend returned status code: %d, body: %q", resp.StatusCode, kimKhoaSnippet(head))
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, kimKhoaMaxBody))
@@ -95,7 +126,7 @@ func (k *KimKhoaSource) GetPrices() ([]Price, error) {
 
 	prices, err := parseKimKhoaPrices(body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w (status 200, body: %q)", err, kimKhoaSnippet(body))
 	}
 
 	timestamp := time.Now()
