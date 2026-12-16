@@ -227,7 +227,7 @@ The image URL (beyond host) and bytes are never logged or stored. Log lines:
   of `[A-Za-z0-9._~-]`. Query and fragment are stripped. Otherwise `outcome=blocked
   reason=url_not_allowed`. Default allowlist: github.com, wikipedia.org, news.ycombinator.com,
   vnexpress.net, tuoitre.vn, thanhnien.vn, dantri.com.vn, cafef.vn, coingecko.com, reuters.com,
-  bbc.com, apnews.com. Never allowlist shared-hosting suffixes (github.io, blogspot.com, ...): anyone can register a subdomain there. Override (replaces the default) with `chat.fetch_allow_domains` / env
+  bbc.com, apnews.com, webgia.com, 24hmoney.vn, simplize.vn. Independently of that list (so an override cannot drop them, and web_search tainting does not block them), exactly three bank-rate pages are fetchable: `https://webgia.com/lai-suat/`, `https://24hmoney.vn/lai-suat-gui-ngan-hang`, `https://simplize.vn/lai-suat-ngan-hang` (still refused once private data is in the turn). A failed/unavailable web_search points the model at them. Never allowlist shared-hosting suffixes (github.io, blogspot.com, ...): anyone can register a subdomain there. Override (replaces the default) with `chat.fetch_allow_domains` / env
   `CHAT_FETCH_ALLOW_DOMAINS` (comma-separated).
 - Reader output is condensed before the 12k cap: bare links/images dropped, list-item links kept as
   text unless the page has >40 of them (then they are menus and dropped), lines truncated at 600

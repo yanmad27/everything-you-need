@@ -793,7 +793,7 @@ func TestToolErrorReasonLogged(t *testing.T) {
 			t.Errorf("log leaks %q", bad)
 		}
 	}
-	if got := r.toolResult(1); !strings.Contains(got, "tool failed") {
+	if got := r.toolResult(1); !strings.Contains(got, "web_search đang lỗi") || strings.Contains(got, "serper") || strings.Contains(got, "400") {
 		t.Errorf("user-facing text not generic: %q", got)
 	}
 }

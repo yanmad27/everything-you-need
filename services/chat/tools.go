@@ -385,7 +385,7 @@ func (s *Service) buildTools() []toolImpl {
 					ws = lv.Search
 				}
 				if ws == nil {
-					return "", withReason("not_configured", userError("web search is not configured"))
+					return "", withReason("not_configured", userError("web search is not configured. "+rateHint()))
 				}
 				if a.Kind == "news" {
 					hits, err = ws.SearchNews(ctx, a.Query, n)
@@ -394,7 +394,11 @@ func (s *Service) buildTools() []toolImpl {
 				}
 				searchHealth.record(ws, err, tl.Now())
 				if err != nil {
-					return "", err
+					if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, errTimeout) {
+						return "", err
+					}
+					// Keep the log reason; tell the model what to do instead.
+					return "", withReason(reasonOf(err), userError("web_search đang lỗi. "+rateHint()))
 				}
 				t.addURLs(hits)
 				return formatHits(hits), nil
