@@ -243,3 +243,58 @@ func TestKimKhoaSource_GetPricesLive(t *testing.T) {
 		t.Logf("%-28s buy=%.0f sell=%.0f %s %s", p.Type, p.BuyPrice, p.SellPrice, p.Unit, p.Source)
 	}
 }
+
+func TestKimKhoaSource_Non200ErrorHasStatusAndSnippet(t *testing.T) {
+	page := "<html>\n<head><title>Just a moment...</title></head>\x00\x1b[31m\r\n<body>" + strings.Repeat("Access denied. ", 100) + "</body></html>"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(page))
+	}))
+	defer srv.Close()
+	_, err := NewKimKhoaSource(srv.URL).GetPrices()
+	if err == nil {
+		t.Fatal("want error")
+	}
+	t.Logf("error: %v", err)
+	msg := err.Error()
+	for _, want := range []string{"403", "Just a moment..."} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error lacks %q: %s", want, msg)
+		}
+	}
+	if strings.ContainsAny(msg, "\n\r\x00\x1b") {
+		t.Errorf("error not single-line/sanitized: %q", msg)
+	}
+	if len(msg) > 400 || !strings.Contains(msg, "...") {
+		t.Errorf("snippet not truncated (len %d): %s", len(msg), msg)
+	}
+}
+
+func TestKimKhoaSource_ParseFailureErrorHasSnippet(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte("<!doctype html><html><body>Please enable JavaScript</body></html>"))
+	}))
+	defer srv.Close()
+	_, err := NewKimKhoaSource(srv.URL).GetPrices()
+	if err == nil {
+		t.Fatal("want error")
+	}
+	t.Logf("error: %v", err)
+	for _, want := range []string{"invalid Kim Khoa payload", "Please enable JavaScript"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
+	}
+}
+
+func TestKimKhoaSnippet(t *testing.T) {
+	long := strings.Repeat("é", 300)
+	got := kimKhoaSnippet([]byte(long))
+	if len(got) > kimKhoaSnippetBytes+3 || !strings.HasSuffix(got, "...") || strings.ContainsRune(got, '�') {
+		t.Errorf("bad truncation: %d bytes %q", len(got), got)
+	}
+	if got := kimKhoaSnippet([]byte(" a\t\n b\x00\x07 c ")); got != "a b c" {
+		t.Errorf("got %q", got)
+	}
+}

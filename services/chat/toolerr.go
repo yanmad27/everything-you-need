@@ -92,6 +92,45 @@ func badHost(h string) bool {
 var defaultFetchAllow = []string{"github.com", "wikipedia.org", "news.ycombinator.com", "vnexpress.net", "tuoitre.vn",
 	"thanhnien.vn", "dantri.com.vn", "cafef.vn", "coingecko.com", "reuters.com", "bbc.com", "apnews.com"}
 
+// rateSourceURLs are the fixed public pages that publish current Vietnamese
+// bank savings rates. fetch_url may read exactly these URLs even when
+// web_search has tainted the turn or an operator override replaced the domain
+// allowlist, so rate questions are answerable without a search provider. They
+// are a named URL list, not domains: the hosts are deliberately NOT in
+// defaultFetchAllow, so no other path or subdomain on them is reachable. They
+// are still refused once private data is in the turn.
+var rateSourceURLs = []string{
+	"https://webgia.com/lai-suat/",
+	"https://24hmoney.vn/lai-suat-gui-ngan-hang",
+	"https://simplize.vn/lai-suat-ngan-hang",
+}
+
+// rateSource returns the canonical rateSourceURLs entry that u names (host
+// case, port, scheme, query/fragment and at most one trailing slash are
+// ignored), or "" if none. Callers fetch the returned string verbatim, never
+// the model's input.
+func rateSource(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	h := strings.ToLower(u.Hostname())
+	p := strings.TrimSuffix(u.EscapedPath(), "/")
+	for _, r := range rateSourceURLs {
+		ru, err := url.Parse(r)
+		if err == nil && h == ru.Hostname() && p == strings.TrimSuffix(ru.EscapedPath(), "/") {
+			return r
+		}
+	}
+	return ""
+}
+
+// rateHint is appended to web_search failures so the model reads a rate page
+// instead of giving up.
+func rateHint() string {
+	return "Nếu cần lãi suất tiết kiệm ngân hàng: dùng fetch_url đọc một trong các trang " + strings.Join(rateSourceURLs, " , ") +
+		" rồi trả lời bằng các mức lãi suất cụ thể, nêu nguồn."
+}
+
 var pathSegRe = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // modelURLOK is the extra shape check for a URL the model proposed itself:
