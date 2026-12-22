@@ -33,64 +33,14 @@ func registerJobs(scheduler *jobscheduler.JobScheduler, priceService *pricetrack
 
 	if teleService != nil && cfg.Telegram.ChannelID != "" {
 		jobName := "price-notification"
+		reportRun = func(chatID string) error {
+			return sendPriceReport(priceService, historyService, teleService, chatID, fearGreed, 10*time.Second, false)
+		}
 		err := scheduler.RegisterCronJob(jobName, "0 7 * * *", func() error {
 			log.Printf("Sending price notification at %s...", now.Format("15:04 02/01/2006"))
 
-			var allPrices map[string][]pricetracker.Price
-			var lastFetchErr error
-			maxFetchRetries := 3
-			fetchRetryDelay := 10 * time.Second
-
-			for attempt := 1; attempt <= maxFetchRetries; attempt++ {
-				allPrices, lastFetchErr = priceService.GetAllPrices()
-				if lastFetchErr == nil {
-					break
-				}
-
-				log.Printf("Attempt %d failed to fetch prices: %v", attempt, lastFetchErr)
-
-				if attempt < maxFetchRetries {
-					log.Printf("Retrying price fetch in %v...", fetchRetryDelay)
-					time.Sleep(fetchRetryDelay)
-					fetchRetryDelay *= 2
-				}
-			}
-
-			if lastFetchErr != nil {
-				log.Printf("Some sources failed after %d attempts: %v", maxFetchRetries, lastFetchErr)
-			}
-
-			lastHistory, err := historyService.GetLastPriceHistory()
-			if err != nil {
-				log.Printf("Warning: failed to get price history: %v", err)
-			}
-			var changes map[string][]pricetracker.PriceChange
-			if lastHistory != nil {
-				changes = historyService.ComparePrices(allPrices, lastHistory.Prices)
-			}
-
-			var fgSrc fearGreedGetter // avoid a typed-nil interface
-			if fearGreed != nil {
-				fgSrc = fearGreed
-			}
-			fg, fgOK := fetchFearGreed(fgSrc)
-			fgLine := ""
-			var fgPtr *pricetracker.FearGreed
-			if fgOK {
-				fgLine, fgPtr = compactFearGreed(fg), &fg
-			}
-			vndRate := usdVNDRate(allPrices, sharedP2PRate())
-			message := generatePriceNotificationVND(allPrices, changes, lastFetchErr, fgLine, vndRate)
-
-			imgData := newReportImageData(allPrices, changes, fgPtr, vndRate, nowVN())
-			err = sendWithPhoto(teleService, cfg.Telegram.ChannelID, "price-notification",
-				func() ([]byte, error) { return renderReportPNG(imgData) }, message)
-			if err != nil {
-				return fmt.Errorf("failed to send notification: %w", err)
-			}
-
-			if err := historyService.SavePriceHistory(allPrices); err != nil {
-				log.Printf("Warning: failed to save price history: %v", err)
+			if err := sendPriceReport(priceService, historyService, teleService, cfg.Telegram.ChannelID, fearGreed, 10*time.Second, true); err != nil {
+				return err
 			}
 
 			log.Printf("Price notification at %s sent successfully", now.Format("15:04 02/01/2006"))

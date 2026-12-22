@@ -376,6 +376,10 @@ func buildAppHandler(cfg *config.Config, teleSvc *reminder.Service,
 				if msg == nil || msg.Text == "" {
 					return
 				}
+				if reportRun != nil && handleReportCommand(msg.Text, teleBotUsername, cfg.Telegram.ChannelID, msg.Chat.ID, reportLim,
+					func() error { return reportRun(strconv.FormatInt(msg.Chat.ID, 10)) }) {
+					return
+				}
 				if fearGreedCommand(msg.Text, teleBotUsername) {
 					chatID := strconv.FormatInt(msg.Chat.ID, 10)
 					replyFearGreed(ctx, sharedFearGreed(), func(t string) error {
@@ -471,6 +475,12 @@ func startWebhookServer(cfg *config.Config, teleSvc *reminder.Service,
 // /cmd@other. Nothing in config or TeleBotService knows it yet, so it is empty
 // and only bare commands are answered.
 var teleBotUsername = ""
+
+// reportRun sends the price report to a chat; set by registerJobs when the
+// scheduled report is enabled, nil otherwise (then /report is off).
+var reportRun func(chatID string) error
+
+var reportLim = newReportLimiter()
 
 var (
 	fearGreedOnce sync.Once
