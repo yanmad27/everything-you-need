@@ -385,3 +385,6 @@ type MessageQueue struct {
 - [Telegram Bot Features](https://core.telegram.org/bots/features)
 - [Price Tracker Integration](price-tracker.md)
 - [API Reference](api-reference.md)
+## `/report` (on-demand price report)
+
+Type the bare `/report` in the chat whose id equals the numeric `telegram.channel_id`. The bot sends the same price report image/text the 07:00 job sends, to that chat. The `/report@<botname>` form is not recognised yet (the bot's own username is not configured in code, same as `/feargreed@<botname>`), so do not use it. Other chats are ignored silently. When `channel_id` is empty or an `@name`, the command is off. One run per chat per 60s (`reportCooldown`); repeats inside it are ignored. The on-demand run does not save price history, so the daily report's change baseline is unchanged. Channel posts arrive as `channel_post` updates, which the webhook already routes.
