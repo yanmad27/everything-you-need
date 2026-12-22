@@ -77,7 +77,7 @@ var (
 var tierraTitleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
 // Cloudflare block / challenge markers.
-var tierraWAFMarkers = []string{"attention required", "you have been blocked", "just a moment", "cf-chl", "cf-error-details", "cf-browser-verification", "challenge-platform"}
+var tierraWAFMarkers = []string{"attention required", "you have been blocked", "just a moment", "cf-chl", "cf-error-details", "cf-browser-verification"}
 
 // looksWAFBlocked reports a Cloudflare block or challenge page: a 403, or
 // (only when the Kim Khoa heading is absent, so article text is never

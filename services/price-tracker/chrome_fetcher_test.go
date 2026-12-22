@@ -2,6 +2,7 @@ package pricetracker
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -54,6 +55,7 @@ func TestRaiseChromeOOM_FakeProc(t *testing.T) {
 	grand := mk(12, 11, "chromium\x00--type=gpu\x00")
 	bot := mk(2, 1, "./main\x00")
 	crashpad := mk(30, 1, "chrome_crashpad_handler\x00--database=/tmp/x/Crashpad\x00") // reparented to init
+	prefix := mk(40, 1, "chromium\x00--user-data-dir=/tmp/x1\x00")                     // /tmp/x is a prefix of /tmp/x1
 	other := mk(20, 1, "chromium\x00--user-data-dir=/tmp/y\x00")
 	raiseChromeOOM(root, "/tmp/x")
 	for name, p := range map[string]string{"browser": browser, "child": child, "grandchild": grand, "crashpad": crashpad} {
@@ -61,7 +63,7 @@ func TestRaiseChromeOOM_FakeProc(t *testing.T) {
 			t.Errorf("%s: %q", name, b)
 		}
 	}
-	for name, p := range map[string]string{"bot": bot, "other chromium": other} {
+	for name, p := range map[string]string{"bot": bot, "other chromium": other, "prefix-sharing dir": prefix} {
 		if b, _ := os.ReadFile(p); string(b) != "300" {
 			t.Errorf("%s touched: %q", name, b)
 		}
@@ -80,6 +82,21 @@ func TestTierraLiveTimeout(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a timeout error")
 	}
+	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), chromeDirPrefix+"*"))
+	if len(dirs) != 0 {
+		t.Errorf("profile dirs left: %v", dirs)
+	}
+	left := 0
+	procs, _ := os.ReadDir("/proc")
+	for _, e := range procs {
+		if cmd, err := os.ReadFile("/proc/" + e.Name() + "/cmdline"); err == nil && strings.Contains(string(cmd), chromeDirPrefix) {
+			left++
+		}
+	}
+	if left != 0 {
+		t.Errorf("chromium processes left: %d", left)
+	}
+	t.Logf("after forced timeout: profile dirs left=%d, chromium processes left=%d", len(dirs), left)
 }
 
 func TestSweepStaleChromeDirs(t *testing.T) {

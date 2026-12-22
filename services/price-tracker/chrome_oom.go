@@ -55,7 +55,7 @@ func raiseChromeOOM(procRoot, marker string) {
 			ppid, _ := strconv.Atoi(f[1])
 			parent[pid] = ppid
 		}
-		if cmd, err := os.ReadFile(procRoot + "/" + e.Name() + "/cmdline"); err == nil && bytes.Contains(cmd, []byte(marker)) {
+		if cmd, err := os.ReadFile(procRoot + "/" + e.Name() + "/cmdline"); err == nil && cmdNamesDir(cmd, marker) {
 			tree[pid] = true
 		}
 	}
@@ -84,7 +84,7 @@ func chromeProcs(procRoot, marker string) []int {
 		if err != nil {
 			continue
 		}
-		if cmd, err := os.ReadFile(procRoot + "/" + e.Name() + "/cmdline"); err == nil && bytes.Contains(cmd, []byte(marker)) {
+		if cmd, err := os.ReadFile(procRoot + "/" + e.Name() + "/cmdline"); err == nil && cmdNamesDir(cmd, marker) {
 			pids = append(pids, pid)
 		}
 	}
@@ -114,5 +114,23 @@ func sweepStaleChromeDirs(tmp string, cutoff time.Time) {
 		if st, err := os.Stat(d); err == nil && st.IsDir() && st.ModTime().Before(cutoff) {
 			_ = os.RemoveAll(d)
 		}
+	}
+}
+
+// cmdNamesDir reports whether the NUL-separated command line cmd has dir as a
+// whole path: followed by a NUL, a '/' or the end, so "...-123" never matches
+// "...-1234".
+func cmdNamesDir(cmd []byte, dir string) bool {
+	d := []byte(dir)
+	for off := 0; ; {
+		i := bytes.Index(cmd[off:], d)
+		if i < 0 {
+			return false
+		}
+		end := off + i + len(d)
+		if end == len(cmd) || cmd[end] == 0 || cmd[end] == '/' {
+			return true
+		}
+		off += i + 1
 	}
 }

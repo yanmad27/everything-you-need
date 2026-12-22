@@ -103,6 +103,16 @@ func TestParseTierraPage_ChallengeAndArticleText(t *testing.T) {
 	}
 }
 
+// Cloudflare injects challenge-platform scripts into ordinary pages: a normal
+// 200 page whose heading was renamed is a parse error, not a block.
+func TestParseTierraPage_ChallengePlatformScriptIsNotABlock(t *testing.T) {
+	html := `<html><head><title>Giá vàng</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></head><body>nothing here</body></html>`
+	_, _, err := parseTierraPage(PageResult{Status: 200, HTML: html})
+	if errReason(err) != reasonParseError {
+		t.Errorf("reason %q (%v)", errReason(err), err)
+	}
+}
+
 func TestParseTierraPage_UpdateTimeRollover(t *testing.T) {
 	sec := tierraFixture(t, "kimkhoa-section.html")
 	for _, bad := range []string{"13:55 05/13/2026", "13:55 31/02/2026", "25:61 22/12/2026"} {
