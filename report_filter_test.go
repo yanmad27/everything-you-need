@@ -20,8 +20,16 @@ func TestGoldRowFilter(t *testing.T) {
 			{"GIÁ NGUYÊN LIỆU 14K", false}, {"GIÁ NGUYÊN LIỆU 10K", false}, {"BẠC DOJI 99.9 - 1 LƯỢNG", false},
 			{"BẠC DOJI 99.9 - 5 LƯỢNG", false}, {"BẠC 999 (MIẾNG - THANH - THỎI)", false}, {"VÀNG", false}, {"BẠC", false},
 		},
-		"Kim Khoa": {
-			{"KIM KHOA 999.9 ÉP VĨ", true}, {"KIM KHOA 999.9", true}, {"NỮ TRANG 98%", false}, {"NHẪN 97%", true},
+		// Kim Khoa Cam Ranh is exempt: every row of its table is kept (tierra.vn names included)
+		pricetracker.KimKhoaSourceName: {
+			{"KIM KHOA 999.9 ÉP VĨ", true}, {"KIM KHOA 999.9", true}, {"NỮ TRANG 98%", true}, {"NHẪN 97%", true},
+			{"VÀNG NỮ TRANG 9999", true}, {"VÀNG NỮ TRANG 99", true}, {"VÀNG 18K (VÀNG 750)", true},
+			{"VÀNG 14K (VÀNG 585)", true}, {"VÀNG 10K (VÀNG 416)", true},
+		},
+		// the same names from any other source stay filtered
+		"Doji (kim khoa names)": {
+			{"NỮ TRANG 98%", false}, {"VÀNG NỮ TRANG 9999", false}, {"VÀNG NỮ TRANG 99", false},
+			{"VÀNG 18K (VÀNG 750)", false}, {"VÀNG 10K (VÀNG 416)", false}, {"VÀNG NHẪN 9999 1 CHỈ", true},
 		},
 		"Mi Hồng": {
 			{"VÀNG MIẾNG SJC", true}, {"VÀNG MIẾNG 9999", true}, {"VÀNG MIẾNG 985", true}, {"VÀNG MIẾNG 980", true},
@@ -44,7 +52,7 @@ func TestGoldRowFilter(t *testing.T) {
 	}
 	for src, rows := range cases {
 		for _, r := range rows {
-			if got := goldRowWanted(r.name); got != r.keep {
+			if got := goldRowWanted(src, r.name); got != r.keep {
 				t.Errorf("%s %q: keep=%v want %v", src, r.name, got, r.keep)
 			}
 		}

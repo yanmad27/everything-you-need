@@ -23,8 +23,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags "-X main.bu
 # Final stage
 FROM alpine:latest
 
-# Install ca-certificates and tzdata for HTTPS requests and timezone support
-RUN apk update && apk --no-cache add ca-certificates tzdata
+# Install ca-certificates and tzdata for HTTPS requests and timezone support;
+# chromium renders the tierra.vn Kim Khoa page (services/price-tracker/chrome_fetcher.go)
+RUN apk update && apk --no-cache add ca-certificates tzdata chromium
 
 # Set timezone
 ENV TZ=Asia/Ho_Chi_Minh

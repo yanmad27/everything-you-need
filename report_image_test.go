@@ -135,14 +135,15 @@ func countNear(img image.Image, want color.RGBA, tol int) int {
 }
 
 // Golden hashes pin the exact bytes at 2×. Regenerate deliberately when the
-// design changes: go test -run TestImageGolden -v prints the new values.
+// design changes (Kim Khoa rows are no longer filtered, so its sample
+// "NỮ TRANG 98%" row now shows): go test -run TestImageGolden -v prints the new values.
 var goldenHashes = map[string]string{
-	"report-vnd":          "04a1cbf416628ff80848768177234be3300dfb7d44b84855734206fc41345bfd",
-	"report-no-vnd":       "5d568d2cbe7d9b77d2871b7fec4f493303b39a2ce032d2a14cfa866f6b02a076",
-	"report-greed":        "589e074f1b00c1d209a72ca3c01bb7884bbbee90bbb3a229b0f463ffbe625282",
-	"report-na-fg":        "f85ab0f10f64c02655ebebcbcc8e88583b5309edcd7d9ceb8bbae118cc1a3f98",
+	"report-vnd":          "c29bc5e7a0a881f4b5a13d99393fa3a4f58e1a57f639678f2a86877b0b036e7c",
+	"report-no-vnd":       "120c616007b3d52893ab81df64a19336a173beaca2719e51130d1363388c966d",
+	"report-greed":        "a4df83376417fc41ec0b7dfc2bcd48a7951cf2ccb3df9e24429ac4b1ae521597",
+	"report-na-fg":        "c189792f2b77eb85065d48f6de63d5d002f72b48123436a2a8c4a6f028d2465a",
 	"report-crypto-worst": "a6b39c6b919b6772478056b6c7391835be504af6c45c0a282325d936b074fb8a",
-	"report-long":         "f0baf3aebaca0a881efc960c6b500eed6ef867dbd01af911e75438dabfe3cf6d",
+	"report-long":         "33460ebcc2cb0401bd77fd0ffbc105d7735dcd4ae88ce2128714a1379b180f79",
 	"alert":               "835ef35623a20f88a819ec03e7c5768b7284a74e0e0e3606fb900b6aa27646d8",
 }
 

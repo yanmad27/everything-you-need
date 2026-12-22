@@ -18,6 +18,15 @@ var reportNameAbbrev = map[string]string{
 	"NHẪN TRÒN TRƠN BTMC 24K 9999 RỒNG THĂNG LONG": "BTMC 9999",
 	"KIM KHOA 999.9 ÉP VĨ":                         "KK ép vĩ",
 	"KIM KHOA 999.9":                               "KK 999.9",
+	// tierra.vn Kim Khoa table (text name column is ~12 runes; unit is chỉ).
+	// reportName drops the parenthesised part, so "(VÀNG 750)" is not in the key.
+	"VÀNG NHẪN 9999 1 CHỈ, 2 CHỈ, 5 CHỈ": "Nhẫn 1-5",
+	"VÀNG NHẪN 9999 0.5 CHỈ, 0.3 CHỈ":    "Nhẫn 0.3-0.5",
+	"VÀNG NỮ TRANG 9999":                 "NT 9999",
+	"VÀNG NỮ TRANG 99":                   "NT 99",
+	"VÀNG 18K":                           "18K",
+	"VÀNG 14K":                           "14K",
+	"VÀNG 10K":                           "10K",
 }
 
 // reportNamePrefixes shorten the common product-family prefixes; the rest of the

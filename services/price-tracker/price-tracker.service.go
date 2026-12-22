@@ -41,9 +41,10 @@ func NewPriceTrackerService(config *config.Config) *PriceTrackerService {
 	}
 
 	if config.PriceSources.KimKhoa.Enabled {
-		kimKhoaSource := NewKimKhoaSource(config.PriceSources.KimKhoa.URL)
+		// tierra.vn (headless Chromium) first, kimkhoalegend.vn as the fallback.
+		kimKhoaSource := NewKimKhoaCompositeSource(NewTierraSource(NewChromeFetcher()), NewKimKhoaSource(config.PriceSources.KimKhoa.URL))
 		service.AddSource(kimKhoaSource)
-		log.Println(" - Added Kim Khoa Cam Ranh source for gold prices")
+		log.Println(" - Added Kim Khoa Cam Ranh source for gold prices (tierra.vn, fallback kimkhoalegend.vn)")
 	}
 
 	if config.PriceSources.CoinGecko.Enabled {

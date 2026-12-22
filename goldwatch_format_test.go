@@ -44,11 +44,20 @@ func checkAlertShape(t *testing.T, msg string) {
 
 func TestGoldWatchExcludedOnlySilent(t *testing.T) {
 	msg, ok := generateGoldWatchNotification(map[string][]pricetracker.PriceChange{
-		"Doji":                         {gwChange("VÀNG NGUYÊN LIỆU 9999", 1, 2, 3, 3), gwChange("NỮ TRANG 9999", 1, 2, 3, 3)},
-		pricetracker.KimKhoaSourceName: {gwChange("NỮ TRANG 98%", 11400, 11700, 2, 2)},
+		"Doji": {gwChange("VÀNG NGUYÊN LIỆU 9999", 1, 2, 3, 3), gwChange("NỮ TRANG 9999", 1, 2, 3, 3)},
 	})
 	if ok || msg != "" {
 		t.Fatalf("want silent, got %q", msg)
+	}
+}
+
+// Kim Khoa rows are exempt from the gold filter: a moving nữ trang row alerts.
+func TestGoldWatchKimKhoaJewelryAlerts(t *testing.T) {
+	msg, ok := generateGoldWatchNotification(map[string][]pricetracker.PriceChange{
+		pricetracker.KimKhoaSourceName: {gwChange("NỮ TRANG 98%", 11400, 11700, 2, 2)},
+	})
+	if !ok || !strings.Contains(msg, "Kim Khoa") {
+		t.Fatalf("want alert, got %q", msg)
 	}
 }
 
