@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -69,6 +71,48 @@ func raiseChromeOOM(procRoot, marker string) {
 		p := procRoot + "/" + strconv.Itoa(pid) + "/oom_score_adj"
 		if cur, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(cur)) != "1000" {
 			_ = os.WriteFile(p, []byte("1000"), 0)
+		}
+	}
+}
+
+// chromeProcs lists the pids under procRoot whose command line names marker.
+func chromeProcs(procRoot, marker string) []int {
+	entries, _ := os.ReadDir(procRoot)
+	var pids []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		if cmd, err := os.ReadFile(procRoot + "/" + e.Name() + "/cmdline"); err == nil && bytes.Contains(cmd, []byte(marker)) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// waitChromeGone waits up to limit for the browser processes of one run to
+// exit, killing any that are still there; a no-op without /proc.
+func waitChromeGone(procRoot, marker string, limit time.Duration) {
+	deadline := time.Now().Add(limit)
+	for {
+		pids := chromeProcs(procRoot, marker)
+		if len(pids) == 0 || time.Now().After(deadline) {
+			return
+		}
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// sweepStaleChromeDirs removes leftover per-run profile dirs older than cutoff.
+func sweepStaleChromeDirs(tmp string, cutoff time.Time) {
+	dirs, _ := filepath.Glob(filepath.Join(tmp, chromeDirPrefix+"*"))
+	for _, d := range dirs {
+		if st, err := os.Stat(d); err == nil && st.IsDir() && st.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(d)
 		}
 	}
 }

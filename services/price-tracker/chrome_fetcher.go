@@ -16,11 +16,15 @@ import (
 // chromeOverallTimeout is the hard limit for one browser fetch, launch to DOM.
 const chromeOverallTimeout = 30 * time.Second
 
+// chromeDirPrefix names the per-run temp profile dirs (swept when stale).
+const chromeDirPrefix = "eyn-chrome-"
+
 // chromeRenderWait bounds the wait for the price spans to appear after load.
 const chromeRenderWait = 15 * time.Second
 
 // ChromeFetcher renders a page in a throwaway headless Chromium.
-type ChromeFetcher struct{}
+// Timeout is the hard limit of one fetch (zero: chromeOverallTimeout).
+type ChromeFetcher struct{ Timeout time.Duration }
 
 func NewChromeFetcher() *ChromeFetcher { return &ChromeFetcher{} }
 
@@ -35,28 +39,32 @@ func NewChromeFetcher() *ChromeFetcher { return &ChromeFetcher{} }
 // The user agent is set from the browser's own after launch (see Fetch).
 func chromeAllocatorOptions(userDataDir string) []chromedp.ExecAllocatorOption {
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	return append(opts,
+	return append(append(opts,
 		chromedp.Flag("enable-automation", false),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-gpu", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
 		chromedp.UserDataDir(userDataDir),
-	)
+	), chromeProcessOptions(userDataDir)...)
 }
 
 // Fetch loads url once and returns the DOM after scripts ran. The browser is
 // killed when ctx ends or Fetch returns; the temp profile is removed.
-func (ChromeFetcher) Fetch(parent context.Context, url string) (PageResult, error) {
+func (f ChromeFetcher) Fetch(parent context.Context, url string) (PageResult, error) {
 	var res PageResult
-	ctx, cancel := context.WithTimeout(parent, chromeOverallTimeout)
+	limit := f.Timeout
+	if limit == 0 {
+		limit = chromeOverallTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 
-	dir, err := os.MkdirTemp("", "eyn-chrome-*")
+	sweepStaleChromeDirs(os.TempDir(), time.Now().Add(-10*time.Minute))
+	dir, err := os.MkdirTemp("", chromeDirPrefix+"*")
 	if err != nil {
 		return res, fmt.Errorf("temp profile: %w", err)
 	}
-	defer os.RemoveAll(dir)
 
 	// Operational only: make the kernel OOM killer pick Chromium, never the bot.
 	// Chromium resets oom_score_adj on its own renderers, so inheritance from a
@@ -64,9 +72,17 @@ func (ChromeFetcher) Fetch(parent context.Context, url string) (PageResult, erro
 	go watchChromeOOM(ctx, dir)
 
 	actx, acancel := chromedp.NewExecAllocator(ctx, chromeAllocatorOptions(dir)...)
-	defer acancel()
 	bctx, bcancel := chromedp.NewContext(actx)
-	defer bcancel() // closes the tab; the allocator cancel above kills the process
+	defer func() {
+		// Stop the browser (graceful close; on timeout the cancelled ctx kills
+		// it) and wait, bounded, until none of its processes is left before
+		// deleting the profile.
+		_ = chromedp.Cancel(bctx)
+		bcancel()
+		acancel()
+		waitChromeGone("/proc", dir, 5*time.Second)
+		_ = os.RemoveAll(dir)
+	}()
 
 	// Start the browser, read its real UA and send it without "HeadlessChrome".
 	v, err := chromedp.CallBrowser(bctx, browser.GetVersion, cdp.Empty{})

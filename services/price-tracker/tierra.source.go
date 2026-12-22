@@ -74,19 +74,36 @@ var (
 	tierraAmountRe = regexp.MustCompile(`^\d{1,3}(,\d{3})+$`)
 )
 
-var tierraWAFMarkers = []string{"attention required", "you have been blocked", "cf-error-details", "cf-browser-verification"}
+var tierraTitleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
+// Cloudflare block / challenge markers.
+var tierraWAFMarkers = []string{"attention required", "you have been blocked", "just a moment", "cf-chl", "cf-error-details", "cf-browser-verification", "challenge-platform"}
+
+// looksWAFBlocked reports a Cloudflare block or challenge page: a 403, or
+// (only when the Kim Khoa heading is absent, so article text is never
+// searched) a marker in the <title> or anywhere in the small DOM, or a 503
+// that mentions Cloudflare.
 func looksWAFBlocked(res PageResult) bool {
 	if res.Status == 403 {
 		return true
 	}
+	if strings.Contains(res.HTML, tierraHeading) {
+		return false
+	}
 	low := strings.ToLower(res.HTML)
-	for _, m := range tierraWAFMarkers {
-		if strings.Contains(low, m) {
+	if m := tierraTitleRe.FindStringSubmatch(low); m != nil {
+		for _, k := range tierraWAFMarkers {
+			if strings.Contains(m[1], k) {
+				return true
+			}
+		}
+	}
+	for _, k := range tierraWAFMarkers {
+		if strings.Contains(low, k) {
 			return true
 		}
 	}
-	return false
+	return res.Status == 503 && strings.Contains(low, "cloudflare")
 }
 
 // tierraLocation is Vietnam time; a fixed +7 zone when tzdata is missing.
@@ -157,7 +174,7 @@ func parseTierraPage(res PageResult) ([]Price, time.Time, error) {
 		if m := tierraTimeRe.FindStringSubmatch(cleanKimKhoaText(note[1])); m != nil {
 			n := func(i int) int { v, _ := strconv.Atoi(m[i]); return v }
 			updated = time.Date(n(5), time.Month(n(4)), n(3), n(1), n(2), 0, 0, tierraLocation())
-			if updated.Day() != n(3) || updated.Hour() != n(1) { // rolled over: impossible date
+			if updated.Day() != n(3) || int(updated.Month()) != n(4) || updated.Hour() != n(1) || updated.Minute() != n(2) { // rolled over: impossible date
 				updated = time.Time{}
 			}
 		}

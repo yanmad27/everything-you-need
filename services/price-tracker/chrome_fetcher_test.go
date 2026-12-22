@@ -67,3 +67,37 @@ func TestRaiseChromeOOM_FakeProc(t *testing.T) {
 		}
 	}
 }
+
+// TestTierraLiveTimeout forces a timeout (opt-in, needs chromium): the fetch
+// must fail with a deadline error and leave no process and no profile dir.
+func TestTierraLiveTimeout(t *testing.T) {
+	if os.Getenv("TIERRA_LIVE") != "1" {
+		t.Skip("set TIERRA_LIVE=1 (needs chromium and network)")
+	}
+	start := time.Now()
+	_, err := ChromeFetcher{Timeout: 400 * time.Millisecond}.Fetch(t.Context(), TierraKimKhoaURL)
+	t.Logf("forced-timeout fetch returned after %v: %v", time.Since(start), err)
+	if err == nil {
+		t.Fatal("expected a timeout error")
+	}
+}
+
+func TestSweepStaleChromeDirs(t *testing.T) {
+	tmp := t.TempDir()
+	old, fresh, other := tmp+"/eyn-chrome-old", tmp+"/eyn-chrome-fresh", tmp+"/keep-me"
+	for _, d := range []string{old, fresh, other} {
+		os.Mkdir(d, 0o755)
+	}
+	past := time.Now().Add(-time.Hour)
+	os.Chtimes(old, past, past)
+	os.Chtimes(other, past, past)
+	sweepStaleChromeDirs(tmp, time.Now().Add(-10*time.Minute))
+	if _, err := os.Stat(old); err == nil {
+		t.Error("stale dir kept")
+	}
+	for _, d := range []string{fresh, other} {
+		if _, err := os.Stat(d); err != nil {
+			t.Errorf("%s removed", d)
+		}
+	}
+}

@@ -1,10 +1,14 @@
 package pricetracker
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -79,6 +83,41 @@ func TestParseTierraPage_WAFBlocked(t *testing.T) {
 		if errReason(err) != reasonWAFBlocked {
 			t.Errorf("%s: reason %q (%v)", name, errReason(err), err)
 		}
+	}
+}
+
+func TestParseTierraPage_ChallengeAndArticleText(t *testing.T) {
+	for name, res := range map[string]PageResult{
+		"just a moment title": {Status: 200, HTML: "<html><head><title>Just a moment...</title></head><body></body></html>"},
+		"cf-chl in body":      {Status: 200, HTML: `<html><body><div id="cf-chl-widget"></div></body></html>`},
+		"503 cloudflare":      {Status: 503, HTML: "<html><body>Cloudflare is checking</body></html>"},
+	} {
+		if _, _, err := parseTierraPage(res); errReason(err) != reasonWAFBlocked {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// marker words inside the real article (heading present) are not a block
+	html := strings.Replace(tierraFixture(t, "chrome-dom-trimmed.html"), "<body>", "<body><p>you have been blocked, just a moment, cf-chl</p>", 1)
+	if _, _, err := parseTierraPage(PageResult{Status: 200, HTML: html}); err != nil {
+		t.Errorf("article text misread as WAF: %v", err)
+	}
+}
+
+func TestParseTierraPage_UpdateTimeRollover(t *testing.T) {
+	sec := tierraFixture(t, "kimkhoa-section.html")
+	for _, bad := range []string{"13:55 05/13/2026", "13:55 31/02/2026", "25:61 22/12/2026"} {
+		html := strings.Replace(sec, "Cập nhật lúc 13:55 22/12/2026", "Cập nhật lúc "+bad, 1)
+		prices, updated, err := parseTierraPage(PageResult{Status: 200, HTML: html})
+		if err != nil || len(prices) != 7 || !updated.IsZero() {
+			t.Errorf("%s: err=%v rows=%d updated=%v", bad, err, len(prices), updated)
+		}
+	}
+}
+
+func TestTierraFixture_HasHeaderRow(t *testing.T) {
+	sec := tierraFixture(t, "kimkhoa-section.html")
+	if !strings.Contains(sec, "<tr><td><strong>Loại Vàng</strong></td><td><strong>Giá mua vào (VNĐ/chỉ)</strong></td><td><strong>Giá bán ra (VNĐ/chỉ)</strong></td></tr>") {
+		t.Fatal("fixture table has no header row 0")
 	}
 }
 
@@ -190,5 +229,110 @@ func TestKimKhoaComposite_Order(t *testing.T) {
 	}
 	if c.GetSourceName() != "Kim Khoa Cam Ranh" {
 		t.Errorf("name %q", c.GetSourceName())
+	}
+}
+
+func TestKimKhoaComposite_CacheAndBackoff(t *testing.T) {
+	clock := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	calls := 0
+	var next func() ([]Price, string, error)
+	c := &KimKhoaCompositeSource{
+		tierra: func() ([]Price, string, error) { calls++; return next() },
+		legend: stubSource{prices: []Price{{Type: "L"}}},
+		now:    func() time.Time { return clock },
+	}
+	ok := func() ([]Price, string, error) { return []Price{{Type: "T"}}, "v", nil }
+	get := func() string {
+		p, err := c.GetPrices()
+		if err != nil {
+			return "err"
+		}
+		return p[0].Type
+	}
+
+	// success is reused for 30 minutes, then refetched
+	next = ok
+	if get() != "T" || get() != "T" || calls != 1 {
+		t.Fatalf("ok cache: calls=%d", calls)
+	}
+	clock = clock.Add(29 * time.Minute)
+	if get() != "T" || calls != 1 {
+		t.Fatalf("still cached at 29m: calls=%d", calls)
+	}
+	clock = clock.Add(2 * time.Minute)
+	next = func() ([]Price, string, error) { return nil, "v", reasonErr(reasonParseError, "x") }
+	if get() != "L" || calls != 2 {
+		t.Fatalf("expired → refetch (fails → legend): calls=%d", calls)
+	}
+
+	// other failure: no retry for 15 minutes
+	clock = clock.Add(14 * time.Minute)
+	if get() != "L" || calls != 2 {
+		t.Fatalf("negative cache (15m): calls=%d", calls)
+	}
+	clock = clock.Add(2 * time.Minute)
+	next = func() ([]Price, string, error) { return nil, "v", reasonErr(reasonWAFBlocked, "x") }
+	if get() != "L" || calls != 3 {
+		t.Fatalf("15m expired → refetch: calls=%d", calls)
+	}
+
+	// waf_blocked: 60 minutes
+	clock = clock.Add(59 * time.Minute)
+	next = ok
+	if get() != "L" || calls != 3 {
+		t.Fatalf("waf backoff (60m): calls=%d", calls)
+	}
+	clock = clock.Add(2 * time.Minute)
+	if get() != "T" || calls != 4 {
+		t.Fatalf("60m expired → refetch ok: calls=%d", calls)
+	}
+
+	// a cached waf result is logged as cached_waf_blocked
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	c2 := &KimKhoaCompositeSource{
+		tierra: func() ([]Price, string, error) { return nil, "9.9", reasonErr(reasonWAFBlocked, "x") },
+		legend: stubSource{prices: []Price{{Type: "L"}}}, now: func() time.Time { return clock },
+	}
+	c2.GetPrices()
+	c2.GetPrices()
+	out := buf.String()
+	if !strings.Contains(out, "kimkhoa source=legend reason=waf_blocked chromium=9.9") || !strings.Contains(out, "kimkhoa source=legend reason=cached_waf_blocked chromium=9.9") {
+		t.Errorf("log lines:\n%s", out)
+	}
+}
+
+func TestKimKhoaComposite_ConcurrentCallersShareOneFetch(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	c := &KimKhoaCompositeSource{
+		tierra: func() ([]Price, string, error) {
+			calls.Add(1)
+			<-release
+			return []Price{{Type: "T"}}, "v", nil
+		},
+		legend: stubSource{prices: []Price{{Type: "L"}}},
+	}
+	var wg sync.WaitGroup
+	got := make([]string, 8)
+	for i := range got {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, _ := c.GetPrices()
+			got[i] = p[0].Type
+		}()
+	}
+	time.Sleep(100 * time.Millisecond) // let every caller reach the gate
+	close(release)
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("tierra fetches: %d, want 1", calls.Load())
+	}
+	for i, g := range got {
+		if g != "T" {
+			t.Errorf("caller %d got %q", i, g)
+		}
 	}
 }
