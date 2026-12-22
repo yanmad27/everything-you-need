@@ -45,7 +45,7 @@ func goldWatchKept(changes map[string][]pricetracker.PriceChange) map[string][]p
 			if math.Abs(c.BuyChange) <= goldWatchChangeThreshold && math.Abs(c.SellChange) <= goldWatchChangeThreshold {
 				continue
 			}
-			if goldRowWanted(c.Price.Type) {
+			if goldRowWanted(source, c.Price.Type) {
 				kept[source] = append(kept[source], c.Price)
 			}
 		}

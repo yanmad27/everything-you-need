@@ -132,7 +132,6 @@ func TestParseTierraAmount_Exact(t *testing.T) {
 
 func TestTierraSource_Fetch(t *testing.T) {
 	html := tierraFixture(t, "chrome-dom-trimmed.html")
-	fixed := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	src := NewTierraSource(fakeFetcher{res: PageResult{Status: 200, HTML: html, ChromeVersion: "1.2.3"}})
 	prices, ver, err := src.fetch()
 	if err != nil || len(prices) != 7 || ver != "1.2.3" {
@@ -142,11 +141,10 @@ func TestTierraSource_Fetch(t *testing.T) {
 		t.Errorf("source/timestamp: %+v", prices[0])
 	}
 
-	// no update note → fetch time
+	// no update note → rows kept, timestamp unset (never the fetch time)
 	src = NewTierraSource(fakeFetcher{res: PageResult{Status: 200, HTML: strings.ReplaceAll(html, "Cập nhật lúc", "Xxx")}})
-	src.now = func() time.Time { return fixed }
-	if prices, _, err = src.fetch(); err != nil || !prices[0].Timestamp.Equal(fixed) {
-		t.Errorf("fallback time: %v %v", err, prices)
+	if prices, _, err = src.fetch(); err != nil || len(prices) != 7 || !prices[0].Timestamp.IsZero() {
+		t.Errorf("no update note: %v %v", err, prices)
 	}
 
 	src = NewTierraSource(fakeFetcher{err: context.DeadlineExceeded})
@@ -182,7 +180,8 @@ func TestKimKhoaComposite_Order(t *testing.T) {
 		t.Errorf("tierra ok: %v %v", got, err)
 	}
 	c = &KimKhoaCompositeSource{tierra: mk(nil, reasonErr(reasonWAFBlocked, "x")), legend: stubSource{prices: legendRows}}
-	if got, err := c.GetPrices(); err != nil || got[0].Type != "L" {
+	legendRows[0].Timestamp = time.Now()
+	if got, err := c.GetPrices(); err != nil || got[0].Type != "L" || !got[0].Timestamp.IsZero() {
 		t.Errorf("fallback: %v %v", got, err)
 	}
 	c = &KimKhoaCompositeSource{tierra: mk(nil, reasonErr(reasonParseError, "x")), legend: stubSource{err: errors.New("down")}}

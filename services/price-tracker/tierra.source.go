@@ -169,11 +169,10 @@ func parseTierraPage(res PageResult) ([]Price, time.Time, error) {
 type TierraSource struct {
 	url     string
 	fetcher PageFetcher
-	now     func() time.Time
 }
 
 func NewTierraSource(fetcher PageFetcher) *TierraSource {
-	return &TierraSource{url: TierraKimKhoaURL, fetcher: fetcher, now: time.Now}
+	return &TierraSource{url: TierraKimKhoaURL, fetcher: fetcher}
 }
 
 // fetch returns the rows and the Chromium version seen (for the log line).
@@ -199,8 +198,9 @@ func (t *TierraSource) fetch() ([]Price, string, error) {
 		return nil, version, err
 	}
 	if updated.IsZero() {
-		updated = t.now()
-		logKimKhoa("tierra update time not found; using fetch time")
+		// Leave the timestamp unset: the report prints no update time rather
+		// than the fetch time passed off as the shop's.
+		logKimKhoa("tierra update time not found; rows carry no timestamp")
 	}
 	for i := range prices {
 		prices[i].Source = KimKhoaSourceName

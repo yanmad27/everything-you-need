@@ -317,7 +317,7 @@ func matchesKeyword(p pricetracker.Price) bool {
 
 // showGold applies the Telegram-only gold row filter (report_filter.go) to
 // every source; matchesKeyword stays the shared filter for crypto and others.
-func showGold(_ string, p pricetracker.Price) bool { return goldRowWanted(p.Type) }
+func showGold(source string, p pricetracker.Price) bool { return goldRowWanted(source, p.Type) }
 
 func showCrypto(p pricetracker.Price) bool { return matchesKeyword(p) }
 

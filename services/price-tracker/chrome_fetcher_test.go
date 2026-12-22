@@ -2,6 +2,7 @@ package pricetracker
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,5 +36,34 @@ func TestTierraLive(t *testing.T) {
 	t.Logf("update time: %v", updated)
 	for _, p := range prices {
 		t.Logf("row: %-40s buy=%v sell=%v", p.Type, p.BuyPrice, p.SellPrice)
+	}
+}
+
+func TestRaiseChromeOOM_FakeProc(t *testing.T) {
+	root := t.TempDir()
+	mk := func(pid, ppid int, cmd string) string {
+		d := root + "/" + strconv.Itoa(pid)
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(d+"/stat", []byte(strconv.Itoa(pid)+" (a b) S "+strconv.Itoa(ppid)+" 0\n"), 0o644)
+		os.WriteFile(d+"/cmdline", []byte(cmd), 0o644)
+		os.WriteFile(d+"/oom_score_adj", []byte("300"), 0o644)
+		return d + "/oom_score_adj"
+	}
+	browser := mk(10, 1, "chromium\x00--user-data-dir=/tmp/x\x00")
+	child := mk(11, 10, "chromium\x00--type=renderer\x00")
+	grand := mk(12, 11, "chromium\x00--type=gpu\x00")
+	bot := mk(2, 1, "./main\x00")
+	crashpad := mk(30, 1, "chrome_crashpad_handler\x00--database=/tmp/x/Crashpad\x00") // reparented to init
+	other := mk(20, 1, "chromium\x00--user-data-dir=/tmp/y\x00")
+	raiseChromeOOM(root, "/tmp/x")
+	for name, p := range map[string]string{"browser": browser, "child": child, "grandchild": grand, "crashpad": crashpad} {
+		if b, _ := os.ReadFile(p); string(b) != "1000" {
+			t.Errorf("%s: %q", name, b)
+		}
+	}
+	for name, p := range map[string]string{"bot": bot, "other chromium": other} {
+		if b, _ := os.ReadFile(p); string(b) != "300" {
+			t.Errorf("%s touched: %q", name, b)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	pricetracker "everything-you-need/m/services/price-tracker"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -53,7 +54,11 @@ func goldTokens(s string) []string {
 
 // goldRowWanted is the Telegram-report gold row filter: exclusions (raw
 // material, jewelry, silver) first, then SJC or a 97–99.99 purity token.
-func goldRowWanted(name string) bool {
+// The Kim Khoa Cam Ranh source is exempt: its whole table is shown, in page order.
+func goldRowWanted(source, name string) bool {
+	if source == pricetracker.KimKhoaSourceName {
+		return true
+	}
 	toks := goldTokens(name)
 	joined := " " + strings.Join(toks, " ") + " "
 	for _, ex := range goldExcludePhrases {

@@ -3,6 +3,7 @@ package pricetracker
 import (
 	"fmt"
 	"log"
+	"time"
 )
 
 func logKimKhoa(msg string) { log.Printf("kimkhoa: %s", msg) }
@@ -34,6 +35,11 @@ func (c *KimKhoaCompositeSource) GetPrices() ([]Price, error) {
 
 	prices, lerr := c.legend.GetPrices()
 	if lerr == nil {
+		// The legend rows carry the fetch time, not the shop's update time:
+		// clear it so the report prints no "Cập nhật lúc" for them.
+		for i := range prices {
+			prices[i].Timestamp = time.Time{}
+		}
 		log.Printf("kimkhoa source=legend reason=%s chromium=%s", reason, version)
 		return prices, nil
 	}

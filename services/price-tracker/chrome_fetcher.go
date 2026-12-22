@@ -58,6 +58,11 @@ func (ChromeFetcher) Fetch(parent context.Context, url string) (PageResult, erro
 	}
 	defer os.RemoveAll(dir)
 
+	// Operational only: make the kernel OOM killer pick Chromium, never the bot.
+	// Chromium resets oom_score_adj on its own renderers, so inheritance from a
+	// launch wrapper is not enough; see chrome_oom.go.
+	go watchChromeOOM(ctx, dir)
+
 	actx, acancel := chromedp.NewExecAllocator(ctx, chromeAllocatorOptions(dir)...)
 	defer acancel()
 	bctx, bcancel := chromedp.NewContext(actx)
