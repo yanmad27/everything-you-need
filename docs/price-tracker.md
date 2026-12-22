@@ -58,6 +58,7 @@ type PriceService struct {
 
 ### Kim Khoa Cam Ranh Source
 - **Status**: enabled (`price_sources.kimkhoa.enabled: true` in `config.docker.yaml` and the built-in default); disable with `PRICE_SOURCES_KIMKHOA_ENABLED=false`.
+- **Primary source (tierra.vn)**: one composite source keeps the name "Kim Khoa Cam Ranh" and tries `https://www.tierra.vn/tin-tuc/gia-vang-cam-ranh-hom-nay` first (headless Chromium via chromedp, 30s hard limit; the page is behind a Cloudflare WAF that blocks plain HTTP), all 7 table rows plus the page's "Cập nhật lúc" time, then the kimkhoalegend.vn source below, then N/A. Each fetch logs `kimkhoa source=tierra|legend|none reason=<ok|waf_blocked|timeout|parse_error|fetch_error> chromium=<version>`. Fixtures: `testdata/tierra/`. The image now includes Chromium and `docker-compose.yml` sets `init: true` to reap its processes.
 - **Description**: The shop's own prices (Kim Khoa Legend), read from the JSON endpoint its home page polls every 20s
 - **Endpoint**: `https://kimkhoalegend.vn/gold-price` (`data.view` is an HTML table, `data.last_update` the shop's update time); values are nghìn VND per chỉ
 - **Filter**: only gold products with purity ≥ 97% (999.9, 98%, 97%); lower purities and silver are dropped. Rows with a missing, zero, negative or malformed buy/sell, or sell < buy, are dropped (never emitted as 0); if nothing valid remains the source returns an error

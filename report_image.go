@@ -412,7 +412,11 @@ func goldBlocks(d imageData, source string, prices []pricetracker.Price) []block
 			title = a
 		}
 		out = append(out, cardBlock(contentH, func(c *canvas, x, y, w float64) {
-			titleRow(c, x, y, w, title, g.unit, iconGold)
+			aside := g.unit
+			if u := kimKhoaUpdated(source, prices); u != "" {
+				aside += " · " + strings.TrimPrefix(u, "Cập nhật lúc ")
+			}
+			titleRow(c, x, y, w, title, aside, iconGold)
 			y += titleH
 			colHeads(c, y, []string{"Mua", "Bán", "% Mua", "% Bán"}, []float64{x + eB, x + eS, x + eDB, x + eDS})
 			y += headH

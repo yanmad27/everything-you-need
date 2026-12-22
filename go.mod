@@ -10,7 +10,13 @@ require (
 	modernc.org/sqlite v1.48.2
 )
 
-require golang.org/x/image v0.12.0
+require (
+	github.com/chromedp/cdproto v0.161.4
+	github.com/chromedp/chromedp v0.24.8
+	golang.org/x/image v0.12.0
+)
+
+require github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
 
 require (
 	github.com/bahlo/generic-list-go v0.2.0 // indirect

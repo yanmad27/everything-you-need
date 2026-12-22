@@ -3,6 +3,8 @@ services:
     image: ghcr.io/yanmad27/everything-you-need:latest
     pull_policy: always
     restart: unless-stopped
+    # Reaps the chromium child processes started for the Kim Khoa page.
+    init: true
     dns:
       - 8.8.8.8
       - 1.1.1.1

@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	pricetracker "everything-you-need/m/services/price-tracker"
@@ -282,6 +283,23 @@ func goldSection(b *strings.Builder, source string, prices []pricetracker.Price,
 	for _, t := range renderPending(tables, "\n") {
 		b.WriteString(t)
 	}
+	if u := kimKhoaUpdated(source, prices); u != "" {
+		b.WriteString(u + "\n\n")
+	}
+}
+
+// kimKhoaUpdated is the Kim Khoa section's "Cập nhật lúc HH:MM DD/MM/YYYY"
+// (the tierra.vn page's own time, Vietnam time); "" for other sources or an
+// unset timestamp.
+func kimKhoaUpdated(source string, prices []pricetracker.Price) string {
+	if source != pricetracker.KimKhoaSourceName || len(prices) == 0 || prices[0].Timestamp.IsZero() {
+		return ""
+	}
+	loc, err := time.LoadLocation("Asia/Ho_Chi_Minh")
+	if err != nil {
+		loc = time.FixedZone("ICT", 7*3600)
+	}
+	return "Cập nhật lúc " + prices[0].Timestamp.In(loc).Format("15:04 02/01/2006")
 }
 
 var reportKeywords = []string{"9999", "tròn trơn", "sjc", "bitcoin", "ethereum", "bnb"}

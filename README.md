@@ -269,7 +269,10 @@ deploys (the `eyn-data` volume).
 Runs on a [Dokploy](https://dokploy.com) instance as a Docker Compose service,
 built from the `main` branch. **Auto-deploy is on** — pushing to `main`
 rebuilds and redeploys automatically. To redeploy by hand, hit **Deploy** on the
-Compose service in the Dokploy dashboard.
+Compose service in the Dokploy dashboard. The image bundles Chromium (Kim Khoa
+prices are rendered from tierra.vn, which blocks plain HTTP), so it is ~1.2 GB
+on disk (~370 MB compressed) and a fetch peaks near 0.55 GB of RAM; the compose
+service sets `init: true` to reap Chromium's processes.
 
 ### Health check and attributing a response
 
